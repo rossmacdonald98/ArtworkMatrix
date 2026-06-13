@@ -17,19 +17,10 @@ def main():
     # Initialize Matrix & Graphics
     renderer = HUB75Renderer()
     
-    # Helper to display text with background refresh on Core 1
-    def show_status(text, color, duration=1.0):
-        renderer.clear()
-        renderer.draw_text(text, 2, 2, color)
-        renderer.save_clean_frame() # Save the text screen as the clean base
-        renderer.update_display()
-        time.sleep(duration)
-
-    show_status("BOOTING...", (255, 0, 0), 1.0) # Red text
-
-    # 1. Wi-Fi Progress
-    show_status("WIFI...", (255, 255, 0), 1.0) # Yellow
+    # Initialize JPEG decoder early
+    jd = jpegdec.JPEG(renderer.graphics)
     
+    # 1. Wi-Fi Progress
     # Blink LED while connecting
     retry_count = 0
     while not spotify_client.connect_wifi():
@@ -37,37 +28,36 @@ def main():
         time.sleep(1)
         retry_count += 1
         if retry_count > 30: # After 30s, show error
-            show_status("WIFI ERR", (255, 0, 0), 3.0)
+            renderer.clear()
+            renderer.draw_text("WIFI ERR", 2, 32, (255, 0, 0))
+            renderer.update_display()
 
     led.on() # Solid LED means Wi-Fi Connected
     
     # 2. Time Sync
-    show_status("SYNC TIME", (0, 255, 255), 1.0) # Cyan
     spotify_client.sync_time()
     
     # 3. Spotify Token
-    show_status("SPOTIFY...", (0, 255, 0), 1.0) # Green
-    
     access_token = None
     last_token_refresh = 0
     last_spotify_check = 0
     current_art_url = None
     
-    # Initialize JPEG decoder
-    jd = jpegdec.JPEG(renderer.graphics)
-    
     led.off() # LED off means "Running normally"
     print("Starting Main Loop...")
     
-    # We load a placeholder so something shows even before Spotify syncs
-    show_status("READY", (0, 255, 0), 1.0)
+    # Placeholder while waiting for first Spotify sync
+    renderer.clear()
+    renderer.draw_text("READY", 16, 28, (0, 255, 0))
+    renderer.update_display()
+    renderer.save_clean_frame()
     
     while True:
         try:
             now = time.time()
             
-            # 1. Background Tasks (Only check every 15 seconds)
-            if now - last_spotify_check > 15:
+            # 1. Background Tasks (Polled every 5 seconds for responsiveness)
+            if now - last_spotify_check > 5:
                 last_spotify_check = now
                 
                 # Check token
@@ -80,10 +70,14 @@ def main():
                 if new_url and new_url != current_art_url:
                     if spotify_client.download_album_art(new_url):
                         current_art_url = new_url
-                        renderer.clear()
+                        # Slide Transition:
+                        # 1. Decode new image into graphics
                         jd.open_file("/album.jpg")
                         jd.decode(0, 0, jpegdec.JPEG_SCALE_FULL)
-                        renderer.save_clean_frame() # Save the clean album art state
+                        
+                        # 2. Trigger the slide (this will composite old art with new art)
+                        renderer.transition_slide(speed=config.TRANSITION_SPEED) 
+                        print("Transition Complete.")
 
             # Restore the clean frame (removes old clocks or overlay trails)
             renderer.restore_clean_frame()

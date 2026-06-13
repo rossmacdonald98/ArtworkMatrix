@@ -35,9 +35,10 @@ class HUB75Renderer:
         from picographics import PEN_RGB565
         self.graphics = PicoGraphics(DISPLAY_INTERSTATE75_64X64, pen_type=PEN_RGB565)
         
-        # Double buffering: allocate buffers (64 * 64 * 2 bytes = 8KB)
-        self.display_buffer = bytearray(self.width * self.height * 2)
-        self.clean_buffer = bytearray(self.width * self.height * 2)
+        # Triple buffering: allocate buffers (64 * 64 * 2 bytes = 8KB each)
+        self.display_buffer = bytearray(8192)   # What Core 1 reads
+        self.processed_buffer = bytearray(8192) # Core 0 work buffer
+        self.clean_buffer = bytearray(8192)     # Clean artwork storage
         
         # Initialize BCM run control
         self.running_flag = bytearray(1)
@@ -91,16 +92,56 @@ class HUB75Renderer:
         self.graphics.set_pen(pen)
         self.graphics.text(text, x, y, wordwrap=64, scale=1)
 
+    def transition_slide(self, speed=4):
+        # The NEW image is currently in self.graphics
+        # The OLD image is currently in self.clean_buffer
+        new_img = bytearray(self.width * self.height * 2)
+        new_img[:] = memoryview(self.graphics)
+        old_img = self.clean_buffer
+        
+        # Slide from right to left (offset 0 to 64)
+        for x_off in range(0, self.width + 1, speed):
+            self._composite_slide_viper(old_img, new_img, x_off)
+            self.update_display()
+            # If speed is 1, add a tiny delay for "cinematic" slow motion
+            if speed == 1:
+                time.sleep_ms(15)
+            
+        # Finalize by saving the new state as the clean base
+        self.save_clean_frame()
+
+    @micropython.viper
+    def _composite_slide_viper(self, old_buf, new_buf, x_off: int):
+        p_graphics = ptr16(self.graphics)
+        p_old = ptr16(old_buf)
+        p_new = ptr16(new_buf)
+        
+        width = 64
+        height = 64
+        
+        for y in range(height):
+            row_idx = y * width
+            for x in range(width):
+                # Calculate split point
+                if x < (width - x_off):
+                    # Show LHS of the OLD image shifted left
+                    p_graphics[row_idx + x] = p_old[row_idx + x + x_off]
+                else:
+                    # Show LHS of the NEW image pulling in from right
+                    p_graphics[row_idx + x] = p_new[row_idx + (x - (width - x_off))]
+
     def update_display(self):
-        # High-speed frame processor: Applies Gamma correction and 
-        # Contrast enhancement while flipping the double buffer.
+        # 1. Process canvas into the hidden work buffer
         self._process_frame_viper(
             self.graphics, 
-            self.display_buffer, 
+            self.processed_buffer, 
             self.gamma_r, 
             self.gamma_g, 
             self.gamma_b
         )
+        # 2. Fast Flip: Atomic-style bulk copy into the live display buffer
+        # This prevents Core 1 from seeing a partially-updated frame.
+        self.display_buffer[:] = self.processed_buffer
 
     @micropython.viper
     def _process_frame_viper(self, src, dest, lut_r, lut_g, lut_b):
