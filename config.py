@@ -17,7 +17,9 @@ REFRESH_TOKEN = "AQAxPDQwFS4Xt6jWnEkIRtzbGrzakSPCXJHCgP-Ip0TQKUlNk4TuodOUqMiq2GU
 # Display Configuration (64x64 HUB75)
 MATRIX_WIDTH = 64
 MATRIX_HEIGHT = 64
-BRIGHTNESS = 0.1  # 0.0 to 1.0
+BRIGHTNESS = 0.2  # 0.0 to 1.0
+GAMMA = 2      # 1.0 to 3.0 (2.2-2.6 is sweet spot for LEDs)
+CONTRAST = 1.2    # 1.0 is neutral, 1.2-1.5 makes it "pop"
 
 # Clock & Overlay Settings
 SHOW_CLOCK = False

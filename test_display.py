@@ -64,8 +64,7 @@ def draw_grayscale_gradient():
         # Calculate intensity from 0 to 255
         v = int((y / 63) * 255)
         # Create a "gray" pen. 
-        # Note: In RGB332, exact gray is difficult due to bit depth differences,
-        # but the BCM driver will show 8 distinct levels of luminance here.
+        # In RGB565, this provides much better neutrality and 16+ levels of shading.
         pen = graphics.create_pen(v, v, v)
         graphics.set_pen(pen)
         graphics.line(0, y, 63, y)
