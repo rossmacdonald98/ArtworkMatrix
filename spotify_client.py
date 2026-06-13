@@ -86,7 +86,7 @@ def get_access_token():
         print("Token refresh failed:", e)
         return None
 
-def get_current_track_art_url(access_token):
+def get_current_track_info(access_token):
     # Query Spotify 'currently-playing' endpoint
     url = "https://api.spotify.com/v1/me/player/currently-playing"
     headers = {"Authorization": f"Bearer {access_token}"}
@@ -97,26 +97,52 @@ def get_current_track_art_url(access_token):
         if resp.status_code != 200:
             resp.close()
             return None
+            
+        # Scan for metadata and the smallest image URL
+        info = {
+            "url": None,
+            "progress_ms": 0,
+            "duration_ms": 0,
+            "is_playing": False
+        }
         
-        # Scan for the smallest image URL (usually the last one in the 'images' array)
-        found_url = None
         while True:
             line = resp.raw.readline()
             if not line:
                 break
             try:
                 line_str = line.decode('utf-8')
+                
+                # Extract progress_ms
+                if '"progress_ms"' in line_str:
+                    parts = line_str.split(':')
+                    if len(parts) >= 2:
+                        val = parts[1].strip().strip(',').strip('}')
+                        info["progress_ms"] = int(val)
+                
+                # Extract duration_ms
+                if '"duration_ms"' in line_str:
+                    parts = line_str.split(':')
+                    if len(parts) >= 2:
+                        val = parts[1].strip().strip(',').strip('}')
+                        info["duration_ms"] = int(val)
+
+                # Extract is_playing
+                if '"is_playing"' in line_str:
+                    info["is_playing"] = "true" in line_str.lower()
+                
+                # Extract image URL
                 if '"url"' in line_str and "https://i.scdn.co/image/" in line_str:
                     # Extract URL between quotes
                     start = line_str.find('https://')
                     end = line_str.find('"', start)
-                    found_url = line_str[start:end]
+                    info["url"] = line_str[start:end]
             except:
                 continue # Skip lines that can't be decoded
         
         resp.close()
         gc.collect()
-        return found_url
+        return info
     except Exception as e:
         print("Failed to get track info:", e)
         return None

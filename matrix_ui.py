@@ -111,6 +111,30 @@ class HUB75Renderer:
         self.save_clean_frame()
 
     @micropython.viper
+    def get_bottom_brightness(self) -> int:
+        # High-speed brightness sampler for the bottom 8 rows of the artwork
+        p_buf = ptr16(self.processed_buffer)
+        
+        total_brightness = 0
+        count = 0
+        
+        # Sample the bottom 8 rows (row 56 to 63)
+        # width = 64, start index = 56 * 64 = 3584
+        for i in range(3584, 4096, 2): # Sample every 2nd pixel for speed
+            val = int(p_buf[i])
+            # Extract channels (RRRRRGGGGGGBBBBB)
+            r = (val >> 11) & 0x1F
+            g = (val >> 5) & 0x3F
+            b = val & 0x1F
+            
+            # Simple brightness approximation (weighted average)
+            # Max possible value here is 31 + 63 + 31 = 125
+            total_brightness += (r + g + b)
+            count += 1
+            
+        return total_brightness // count
+
+    @micropython.viper
     def _composite_slide_viper(self, old_buf, new_buf, x_off: int):
         p_graphics = ptr16(self.graphics)
         p_old = ptr16(old_buf)

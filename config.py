@@ -28,6 +28,12 @@ CLOCK_COLOR = (255, 255, 255)  # RGB tuple
 CLOCK_POSITION = (2, 2)        # X, Y coordinates
 TIME_ZONE_OFFSET = 0           # In hours (e.g., -5 for EST)
 
+# Progress Bar Settings
+SHOW_PROGRESS = True
+PROGRESS_BAR_COLOR = (255, 255, 255) # Default, updated dynamically
+PROGRESS_BAR_HEIGHT = 1
+PROGRESS_BAR_Y = 63  # Very bottom pixel row
+
 # Hardware Pin Mapping (Waveshare/Xicoolee Pico-to-Matrix)
 # Adjust these based on your specific adapter board wiring if necessary
 PIN_R1 = 2
