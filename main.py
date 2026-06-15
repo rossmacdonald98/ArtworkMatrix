@@ -26,8 +26,8 @@ def main():
     
     # 3. Spotify State
     access_token = None
-    last_token_refresh = 0
-    last_spotify_check = -10 
+    last_token_refresh_ms = -3000000
+    last_spotify_check_ms = -10000
     current_art_url = None
     first_artwork_displayed = False
     
@@ -91,18 +91,18 @@ def main():
     while True:
         try:
             gc.collect()
-            now, now_ms = time.time(), time.ticks_ms()
+            now_ms = time.ticks_ms()
             loading_cb = lambda: draw_matrix_animation("LOADING...") if not first_artwork_displayed else None
 
             # 1. Background Tasks (Limited to 1Hz max)
-            if now - last_spotify_check >= config.SPOTIFY_POLL_INTERVAL:
-                last_spotify_check = now
+            if time.ticks_diff(now_ms, last_spotify_check_ms) >= (config.SPOTIFY_POLL_INTERVAL * 1000):
+                last_spotify_check_ms = now_ms
                 
-                # Check token
-                if access_token is None or (now - last_token_refresh > 3000):
+                # Check token (re-authorize every 50 minutes / 3,000,000 ms)
+                if access_token is None or time.ticks_diff(now_ms, last_token_refresh_ms) > 3000000:
                     print("Refreshing access token...")
                     access_token = spotify_client.get_access_token(callback=loading_cb)
-                    last_token_refresh = now
+                    last_token_refresh_ms = now_ms
                 
                 # Check track info
                 info = spotify_client.get_current_track_info(access_token, callback=loading_cb)

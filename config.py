@@ -18,7 +18,7 @@ SPOTIFY_POLL_INTERVAL = 1 # In seconds (1Hz)
 # Display Configuration (64x64 HUB75)
 MATRIX_WIDTH = 64
 MATRIX_HEIGHT = 64
-BRIGHTNESS = 0.5  # 0.0 to 1.0
+BRIGHTNESS = 0.05  # 0.0 to 1.0
 GAMMA = 2.4       # 1.0 to 3.0 (2.2-2.6 is sweet spot for LEDs)
 CONTRAST = 1.2    # 1.0 is neutral, 1.2-1.5 makes it "pop"
 TRANSITION_SPEED = 1 # Lower is slower/smoother, higher is faster

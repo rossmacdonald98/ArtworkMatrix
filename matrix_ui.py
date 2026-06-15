@@ -87,10 +87,36 @@ class HUB75Renderer:
         dest[:] = self.clean_buffer
 
     def draw_text(self, text, x, y, color):
-        r, g, b = color
-        pen = self.graphics.create_pen(r, g, b)
-        self.graphics.set_pen(pen)
-        self.graphics.text(text, x, y, wordwrap=64, scale=1)
+        # Use our gorgeous 3x5 font if possible
+        try:
+            from font3x5 import FONT
+            r, g, b = color
+            pen = self.graphics.create_pen(r, g, b)
+            self.graphics.set_pen(pen)
+            
+            curr_x = x
+            upper_text = text.upper()
+            
+            for char in upper_text:
+                if char in FONT:
+                    bitmap = FONT[char]
+                    for row_idx in range(5):
+                        row_val = bitmap[row_idx]
+                        if row_val & 0b100:
+                            self.graphics.pixel(curr_x, y + row_idx)
+                        if row_val & 0b010:
+                            self.graphics.pixel(curr_x + 1, y + row_idx)
+                        if row_val & 0b001:
+                            self.graphics.pixel(curr_x + 2, y + row_idx)
+                    curr_x += 4 # 3 pixels width + 1 pixel spacing
+                else:
+                    self.graphics.text(char, curr_x, y, scale=1)
+                    curr_x += 6
+        except Exception:
+            r, g, b = color
+            pen = self.graphics.create_pen(r, g, b)
+            self.graphics.set_pen(pen)
+            self.graphics.text(text, x, y, wordwrap=64, scale=1)
 
     def transition_slide(self, speed=4):
         # The NEW image is currently in self.graphics
