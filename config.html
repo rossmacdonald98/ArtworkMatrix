@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PicoSpotify Config</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            background: #121212;
+            color: #eee;
+            max-width: 480px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        h1 {
+            font-size: 1.5em;
+            color: #1DB954;
+            margin-bottom: 8px;
+        }
+        .status {
+            font-size: 0.85em;
+            color: #888;
+            margin-bottom: 20px;
+            padding: 8px 12px;
+            background: #1a1a1a;
+            border-radius: 6px;
+            min-height: 20px;
+        }
+        .status.connected { color: #1DB954; }
+        button {
+            width: 100%;
+            padding: 14px;
+            margin: 10px 0;
+            border: none;
+            border-radius: 8px;
+            font-size: 1em;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        .btn-connect { background: #1DB954; color: #000; }
+        .btn-connect:hover { background: #1ed760; }
+        .btn-save { background: #2a2a2a; color: #1DB954; border: 1px solid #333; }
+        .btn-save:hover { background: #333; }
+        .btn-disconnect { background: #3a1010; color: #f66; }
+        .btn-disconnect:hover { background: #4a1515; }
+        .section {
+            background: #1a1a1a;
+            border-radius: 10px;
+            padding: 16px;
+            margin: 15px 0;
+        }
+        .section h2 {
+            font-size: 1em;
+            color: #1DB954;
+            margin-bottom: 14px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid #2a2a2a;
+        }
+        label {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 10px 0;
+            border-bottom: 1px solid #222;
+            font-size: 0.9em;
+        }
+        label:last-child { border-bottom: none; }
+        .label-text { color: #aaa; }
+        input[type="text"], input[type="password"], input[type="number"] {
+            background: #252525;
+            border: 1px solid #333;
+            color: #eee;
+            padding: 8px 10px;
+            border-radius: 6px;
+            width: 55%;
+            font-size: 0.85em;
+        }
+        input[type="number"] { width: 30%; text-align: center; }
+        input[type="range"] { width: 35%; accent-color: #1DB954; }
+        .slider-value { display: inline-block; width: 36px; text-align: right; font-size: 0.8em; color: #1DB954; font-weight: 600; }
+        input[type="checkbox"] { accent-color: #1DB954; transform: scale(1.2); }
+        .wifi-item {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 8px;
+            align-items: center;
+        }
+        .wifi-item input { flex: 1; }
+        .wifi-item button {
+            width: auto;
+            padding: 8px 14px;
+            font-size: 0.8em;
+        }
+        .note {
+            font-size: 0.75em;
+            color: #666;
+            margin-top: 12px;
+            font-style: italic;
+        }
+    </style>
+</head>
+<body>
+    <h1>🎵 PicoSpotify Config</h1>
+    <div class="status" id="status">Disconnected</div>
+
+    <button class="btn-connect" id="btnConnect" onclick="connect()">Connect via Bluetooth</button>
+
+    <div class="section" id="wifiSection" style="display:none">
+        <h2>🔐 Wi-Fi Networks</h2>
+        <div id="wifiList"></div>
+        <button class="btn-save" onclick="addWifi()" style="margin-top:10px">+ Add Network</button>
+    </div>
+
+    <div class="section" id="displaySection" style="display:none">
+        <h2>🖥 Display</h2>
+        <label><span class="label-text">Brightness</span>
+            <div><input type="range" id="brightness" min="0" max="1" step="0.05" oninput="updateSlider('brightness')" onchange="markDirty()"><span class="slider-value" id="brightnessVal">0.50</span></div>
+        </label>
+        <label><span class="label-text">Transition Speed</span>
+            <input type="number" id="transitionSpeed" min="1" max="8" onchange="markDirty()">
+        </label>
+        <label><span class="label-text">Idle Timeout (min)</span>
+            <input type="number" id="idleTimeout" min="0" max="120" onchange="markDirty()">
+        </label>
+        <label><span class="label-text">Show Progress Bar</span>
+            <input type="checkbox" id="showProgress" onchange="markDirty()">
+        </label>
+        <label><span class="label-text">Show Clock</span>
+            <input type="checkbox" id="showClock" onchange="markDirty()">
+        </label>
+        <label><span class="label-text">Gamma</span>
+            <div><input type="range" id="gamma" min="1" max="3" step="0.1" oninput="updateSlider('gamma')" onchange="markDirty()"><span class="slider-value" id="gammaVal">2.4</span></div>
+        </label>
+        <label><span class="label-text">Contrast</span>
+            <div><input type="range" id="contrast" min="0.5" max="2" step="0.05" oninput="updateSlider('contrast')" onchange="markDirty()"><span class="slider-value" id="contrastVal">1.00</span></div>
+        </label>
+        <label><span class="label-text">Time Zone Offset (h)</span>
+            <input type="number" id="timeZone" min="-12" max="14" onchange="markDirty()">
+        </label>
+    </div>
+
+    <button class="btn-save" id="btnSave" onclick="pushConfig()" style="display:none">💾 Save Settings</button>
+    <button class="btn-disconnect" id="btnDisconnect" onclick="disconnect()" style="display:none">Disconnect</button>
+    <div class="note">Changes are applied live and persisted to flash automatically.</div>
+
+    <script>
+        const SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+        const CONFIG_UUID  = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+        const SAVE_UUID    = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+
+        let device = null;
+        let server = null;
+        let configChar = null;
+        let saveChar = null;
+        let currentConfig = {};
+        let dirty = false;
+
+        function updateSlider(id) {
+            const s = document.getElementById(id);
+            const v = document.getElementById(id + 'Val');
+            if (!s || !v) return;
+            const val = parseFloat(s.value);
+            v.textContent = val.toFixed(2);
+        }
+
+        function setStatus(msg, cls) {
+            const s = document.getElementById('status');
+            s.textContent = msg;
+            s.className = 'status ' + (cls || '');
+        }
+
+        function show(id) { document.getElementById(id).style.display = 'block'; }
+        function hide(id) { document.getElementById(id).style.display = 'none'; }
+
+        function markDirty() {
+            dirty = true;
+            document.getElementById('btnSave').style.background = '#1DB954';
+            document.getElementById('btnSave').style.color = '#000';
+            document.getElementById('btnSave').textContent = '💾 Send to Pico (unsaved)';
+        }
+
+        async function connect() {
+            try {
+                setStatus('Scanning...');
+                document.getElementById('btnConnect').disabled = true;
+
+                device = await navigator.bluetooth.requestDevice({
+                    filters: [{ name: 'PicoSpotify' }],
+                    optionalServices: [SERVICE_UUID]
+                });
+
+                setStatus('Connecting...');
+                server = await device.gatt.connect();
+                const service = await server.getPrimaryService(SERVICE_UUID);
+                configChar = await service.getCharacteristic(CONFIG_UUID);
+                saveChar = await service.getCharacteristic(SAVE_UUID);
+
+                // Read current config
+                const val = await configChar.readValue();
+                currentConfig = JSON.parse(new TextDecoder().decode(val));
+                setStatus('Connected ✅', 'connected');
+
+                populateUI(currentConfig);
+                show('wifiSection');
+                show('displaySection');
+                show('btnSave');
+                show('btnDisconnect');
+                hide('btnConnect');
+                dirty = false;
+            } catch (err) {
+                setStatus('Failed: ' + err.message);
+                document.getElementById('btnConnect').disabled = false;
+                console.error(err);
+            }
+        }
+
+        function populateUI(cfg) {
+            // Wi-Fi
+            const networks = cfg.WIFI_NETWORKS || [[cfg.WIFI_SSID || '', cfg.WIFI_PASSWORD || '']];
+            const wifiDiv = document.getElementById('wifiList');
+            wifiDiv.innerHTML = '';
+            networks.forEach(([ssid, pw]) => {
+                const div = document.createElement('div');
+                div.className = 'wifi-item';
+                div.innerHTML = `
+                    <input type="text" placeholder="SSID" value="${esc(ssid)}" onchange="markDirty()">
+                    <input type="password" placeholder="Password" value="${esc(pw)}" onchange="markDirty()">
+                    <button class="btn-disconnect" onclick="this.parentElement.remove();markDirty()" style="padding:8px 12px">✕</button>
+                `;
+                wifiDiv.appendChild(div);
+            });
+
+            document.getElementById('brightness').value = cfg.BRIGHTNESS ?? 0.5;
+            document.getElementById('transitionSpeed').value = cfg.TRANSITION_SPEED ?? 1;
+            document.getElementById('idleTimeout').value = cfg.IDLE_TIMEOUT_MINUTES ?? 15;
+            document.getElementById('showProgress').checked = cfg.SHOW_PROGRESS ?? true;
+            document.getElementById('showClock').checked = cfg.SHOW_CLOCK ?? false;
+            document.getElementById('timeZone').value = cfg.TIME_ZONE_OFFSET ?? 0;
+            document.getElementById('gamma').value = cfg.GAMMA ?? 2.4;
+            document.getElementById('contrast').value = cfg.CONTRAST ?? 1.0;
+            // Update numeric readouts
+            updateSlider('brightness');
+            updateSlider('gamma');
+            updateSlider('contrast');
+        }
+
+        function collectConfig() {
+            const wifiItems = document.querySelectorAll('#wifiList .wifi-item');
+            const networks = [];
+            wifiItems.forEach(item => {
+                const inputs = item.querySelectorAll('input');
+                networks.push([inputs[0].value, inputs[1].value]);
+            });
+
+            return {
+                WIFI_NETWORKS: networks,
+                BRIGHTNESS: parseFloat(document.getElementById('brightness').value),
+                TRANSITION_SPEED: parseInt(document.getElementById('transitionSpeed').value),
+                IDLE_TIMEOUT_MINUTES: parseInt(document.getElementById('idleTimeout').value),
+                SHOW_PROGRESS: document.getElementById('showProgress').checked,
+                SHOW_CLOCK: document.getElementById('showClock').checked,
+                TIME_ZONE_OFFSET: parseInt(document.getElementById('timeZone').value),
+                GAMMA: parseFloat(document.getElementById('gamma').value),
+                CONTRAST: parseFloat(document.getElementById('contrast').value),
+            };
+        }
+
+        async function pushConfig() {
+            try {
+                const cfg = collectConfig();
+                const json = JSON.stringify(cfg);
+                const enc = new TextEncoder().encode(json);
+                await configChar.writeValue(enc);
+                currentConfig = cfg;
+                dirty = false;
+                document.getElementById('btnSave').style.background = '#2a2a2a';
+                document.getElementById('btnSave').style.color = '#1DB954';
+                document.getElementById('btnSave').textContent = '💾 Send to Pico';
+                setStatus('Config sent ✅', 'connected');
+            } catch (err) {
+                setStatus('Send failed: ' + err.message);
+            }
+        }
+
+        async function saveToFlash() {
+            try {
+                if (dirty) await pushConfig();
+                const enc = new TextEncoder().encode('save');
+                await saveChar.writeValue(enc);
+                setStatus('Saved to flash ✅', 'connected');
+            } catch (err) {
+                setStatus('Save failed: ' + err.message);
+            }
+        }
+
+        async function disconnect() {
+            if (server) await server.disconnect();
+            device = null;
+            server = null;
+            configChar = null;
+            saveChar = null;
+            setStatus('Disconnected');
+            hide('wifiSection');
+            hide('displaySection');
+            hide('btnSave');
+            hide('btnDisconnect');
+            show('btnConnect');
+            document.getElementById('btnConnect').disabled = false;
+        }
+
+        function addWifi() {
+            const div = document.createElement('div');
+            div.className = 'wifi-item';
+            div.innerHTML = `
+                <input type="text" placeholder="SSID" onchange="markDirty()">
+                <input type="password" placeholder="Password" onchange="markDirty()">
+                <button class="btn-disconnect" onclick="this.parentElement.remove();markDirty()" style="padding:8px 12px">✕</button>
+            `;
+            document.getElementById('wifiList').appendChild(div);
+            markDirty();
+        }
+
+        function esc(s) { return (s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+    </script>
+</body>
+</html>

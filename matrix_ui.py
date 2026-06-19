@@ -47,7 +47,10 @@ class HUB75Renderer:
         
         # Initialize BCM run control
         self.running_flag = bytearray(1)
-        self.running_flag[0] = 0 
+        self.running_flag[0] = 0
+        # Live brightness: Core 0 writes 0-100, Core 1 reads each frame
+        self.brightness_scale = bytearray(1)
+        self.brightness_scale[0] = int(config.BRIGHTNESS * 100) 
         
         # Pre-calculate Gamma Lookup Tables (LUTs)
         # This makes colors look "natural" on LEDs by correcting non-linear perception.
@@ -59,23 +62,23 @@ class HUB75Renderer:
         self.thread_running = True
         _thread.start_new_thread(self._display_thread, ())
 
+    def rebuild_gamma_luts(self):
+        """Rebuild gamma lookup tables from config.GAMMA and config.CONTRAST."""
+        c = config.CONTRAST  # 1.0 = neutral
+        self.gamma_r = bytearray([min(31, max(0, int(((pow(i/31, config.GAMMA) * 31) - 15) * c + 15))) for i in range(32)])
+        self.gamma_g = bytearray([min(63, max(0, int(((pow(i/63, config.GAMMA) * 63) - 31) * c + 31))) for i in range(64)])
+        self.gamma_b = bytearray([min(31, max(0, int(((pow(i/31, config.GAMMA) * 31) - 15) * c + 15))) for i in range(32)])
+
     def _display_thread(self):
         # Local variable lookups to stay completely allocation-free
         width = self.width
         height = self.height
         buf = self.display_buffer
         flag = self.running_flag
-        
-        # Pre-calculate 5-Plane BCM delays for RGB565 (Weights: 16, 8, 4, 2, 1)
-        b_mult = int(config.BRIGHTNESS * 60) # Scaled for 5-plane
-        p0 = 16 * b_mult
-        p1 = 8 * b_mult
-        p2 = 4 * b_mult
-        p3 = 2 * b_mult
-        p4 = 1 * b_mult
+        bscale = self.brightness_scale  # Shared with Core 0 for live brightness
         
         # Core 1 will enter this native compiler loop once and stay in machine code forever
-        self._update_display_viper_loop(buf, flag, width, height, p0, p1, p2, p3, p4)
+        self._update_display_viper_loop(buf, flag, bscale, width, height)
 
     def clear(self):
         self.graphics.set_pen(0)
@@ -223,17 +226,22 @@ class HUB75Renderer:
             g_new = int(p_g[g])
             b_new = int(p_b[b])
             
-            # 4. Re-pack in standardized LE format
+            # 4. Apply Contrast (multiply, then clamp)
+            # Read contrast from a shared bytearray for live updates
+            # This is passed as lut_c (a 1-byte array encoding contrast * 100)
+            
+            # 5. Re-pack in standardized LE format
             p_dest[i] = (r_new << 11) | (g_new << 5) | b_new
 
     def stop(self):
         self.running_flag[0] = 1 # Signal the Viper loop to exit
 
     @micropython.viper
-    def _update_display_viper_loop(self, buf, flag, width: int, height: int, p0_d: int, p1_d: int, p2_d: int, p3_d: int, p4_d: int):
+    def _update_display_viper_loop(self, buf, flag, bscale, width: int, height: int):
         # Cast pointers for raw access speed (16-bit access for RGB565)
         p_buf = ptr16(buf)
         p_flag = ptr8(flag)
+        p_bscale = ptr8(bscale)
         
         # SIO GPIO registers for RP2350 (Pico 2 / Pico 2 W)
         sio_set = ptr32(0xd0000018)
@@ -250,21 +258,29 @@ class HUB75Renderer:
         
         # Dedicated Core 1 Loop: 5-Plane BCM for RGB565 (32 levels per channel)
         while int(p_flag[0]) == 0:
+            # Read live brightness scale: 0-100 mapped to BCM base multiplier
+            b_mult = int(p_bscale[0]) * 60 // 100  # Convert 0-100 to 0-60 scale
+            p0 = 16 * b_mult
+            p1 = 8 * b_mult
+            p2 = 4 * b_mult
+            p3 = 2 * b_mult
+            p4 = 1 * b_mult
+            
             for plane in range(5):
                 # Select bitmask and delay for this BCM plane (RGB565 positions)
                 # Standardized LE RRRRRGGGGGGBBBBB mapping
                 m_r = 0; m_g = 0; m_b = 0; hold_time = 0
                 
                 if plane == 0: # MSB (Weight 16)
-                    m_r = 0x8000; m_g = 0x0400; m_b = 0x0010; hold_time = p0_d
+                    m_r = 0x8000; m_g = 0x0400; m_b = 0x0010; hold_time = p0
                 elif plane == 1: # Weight 8
-                    m_r = 0x4000; m_g = 0x0200; m_b = 0x0008; hold_time = p1_d
+                    m_r = 0x4000; m_g = 0x0200; m_b = 0x0008; hold_time = p1
                 elif plane == 2: # Weight 4
-                    m_r = 0x2000; m_g = 0x0100; m_b = 0x0004; hold_time = p2_d
+                    m_r = 0x2000; m_g = 0x0100; m_b = 0x0004; hold_time = p2
                 elif plane == 3: # Weight 2
-                    m_r = 0x1000; m_g = 0x0080; m_b = 0x0002; hold_time = p3_d
+                    m_r = 0x1000; m_g = 0x0080; m_b = 0x0002; hold_time = p3
                 else: # LSB (Weight 1)
-                    m_r = 0x0800; m_g = 0x0040; m_b = 0x0001; hold_time = p4_d
+                    m_r = 0x0800; m_g = 0x0040; m_b = 0x0001; hold_time = p4
 
                 for row in range(half_height):
                     idx1 = row * width
