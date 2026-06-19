@@ -40,7 +40,11 @@ def main():
     # Progress bar state
     track_progress = 0
     track_duration = 0
+    # Idle timeout state — return to splash after inactivity
+    idle_timeout_ms = config.IDLE_TIMEOUT_MINUTES * 60 * 1000
     is_playing = False
+    last_playing_time_ms = 0
+    splash_showing = False  # Block re-entry until playback actually resumes</parameter>
     last_progress_update = 0
     current_accent_color = config.PROGRESS_BAR_COLOR
 
@@ -91,7 +95,7 @@ def main():
                 info = spotify_client.get_current_track_info(access_token)
                 if info:
                     new_url = info["url"]
-                    if new_url and new_url != current_art_url:
+                    if new_url and new_url != current_art_url and not splash_showing:
                         img_data = spotify_client.download_album_art(new_url)
                         if img_data:
                             current_art_url = new_url
@@ -106,6 +110,12 @@ def main():
                     
                     track_progress, track_duration, is_playing = info["progress_ms"], info["duration_ms"], info["is_playing"]
                     last_progress_update = now_ms
+                    if is_playing:
+                        last_playing_time_ms = now_ms
+                        if splash_showing:
+                            # Playback resumed — allow the next poll to transition back
+                            splash_showing = False
+                            current_art_url = None
 
             if first_artwork_displayed:
                 renderer.restore_clean_frame()
@@ -118,6 +128,17 @@ def main():
                 if config.SHOW_CLOCK:
                     hh, mm, ss = spotify_client.get_local_time()
                     renderer.draw_text(f"{hh:02}:{mm:02}", config.CLOCK_POSITION[0], config.CLOCK_POSITION[1], config.CLOCK_COLOR)
+                
+                # Idle timeout: return to splash after inactivity
+                if not is_playing and idle_timeout_ms > 0:
+                    if time.ticks_diff(now_ms, last_playing_time_ms) > idle_timeout_ms:
+                        print("Idle timeout reached — returning to splash screen")
+                        draw_splash(renderer)
+                        renderer.save_clean_frame()
+                        splash_showing = True
+                        first_artwork_displayed = False
+                        current_art_url = None
+                        last_playing_time_ms = now_ms
             # else: nothing — static logo stays untouched until first artwork arrives
 
             # CRITICAL: Atomic Double Buffer Flip

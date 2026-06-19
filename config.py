@@ -14,6 +14,7 @@ CLIENT_SECRET = "081ae69bdf4f423480ce73ed0e1a5710"
 # Follow Spotify Auth Flow to get a persistent Refresh Token
 REFRESH_TOKEN = "AQAxPDQwFS4Xt6jWnEkIRtzbGrzakSPCXJHCgP-Ip0TQKUlNk4TuodOUqMiq2GUk10UsTY9fZnDb07vNMg6wVua0SNpd40TvC5X1WFqilqk3n552VPHQifKSy6sEQxqLC-M"
 SPOTIFY_POLL_INTERVAL = 1 # In seconds (1Hz)
+IDLE_TIMEOUT_MINUTES = 1 # Return to splash screen after this many minutes of no playback
 
 # Display Configuration (64x64 HUB75)
 MATRIX_WIDTH = 64
@@ -34,13 +35,6 @@ SHOW_PROGRESS = True
 PROGRESS_BAR_COLOR = (255, 255, 255) # Default, updated dynamically
 PROGRESS_BAR_HEIGHT = 1
 PROGRESS_BAR_Y = 63  # Very bottom pixel row
-
-# Matrix Animation Settings
-MATRIX_COLOR = (0, 220, 0)      # Classic Matrix Green
-MATRIX_HEAD_COLOR = (200, 220, 200) # Bright spark at head
-MATRIX_SPEED_MIN = 0.5
-MATRIX_SPEED_MAX = 3.0
-MATRIX_COMET_COUNT = 25
 
 # Hardware Pin Mapping (Waveshare/Xicoolee Pico-to-Matrix)
 # Adjust these based on your specific adapter board wiring if necessary
