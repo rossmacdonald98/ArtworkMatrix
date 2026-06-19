@@ -6,6 +6,11 @@ import time
 import micropython
 import _thread
 
+try:
+    from font3x5 import FONT
+except ImportError:
+    FONT = {}
+
 # Define dummy identifiers for IDE linters (overridden by micropython.viper compiler)
 ptr8 = None
 ptr32 = None
@@ -89,10 +94,12 @@ class HUB75Renderer:
     def draw_text(self, text, x, y, color):
         # Use our gorgeous 3x5 font if possible
         try:
-            from font3x5 import FONT
             r, g, b = color
-            pen = self.graphics.create_pen(r, g, b)
-            self.graphics.set_pen(pen)
+            # Cache the pen for this color to prevent allocation overhead
+            if not hasattr(self, "_last_text_color") or self._last_text_color != color:
+                self._last_text_color = color
+                self._text_pen = self.graphics.create_pen(r, g, b)
+            self.graphics.set_pen(self._text_pen)
             
             curr_x = x
             upper_text = text.upper()

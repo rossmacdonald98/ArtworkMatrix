@@ -6,6 +6,11 @@
     },
     "python.terminal.activateEnvironment": false,
     "micropico.openOnStart": true,
+    "micropico.pyIgnore": [
+        ".venv",
+        "convert_splash.py",
+        "spotify_logo.jpg"
+    ],
     "python.analysis.typeshedPaths": [
         "~/.micropico-stubs/included"
     ],

@@ -5,22 +5,48 @@ import urequests as requests
 import ntptime
 import gc
 import config
-import os
 
 _wifi_connecting = False
 _wifi_start_time = 0
+_last_wifi_poll = 0
+
+# DNS IP cache to bypass blocking socket.getaddrinfo during active loops
+_dns_cache = {}
+
+def _ensure_host_cached(host):
+    """Lazily resolve and cache a host's IP. Called on first API use per host.
+    Once cached, all subsequent requests use the IP directly (zero DNS blocking)."""
+    if host in _dns_cache:
+        return
+    import usocket as socket
+    try:
+        print(f"[DNS] Resolving {host} (one-time)...")
+        addr_info = socket.getaddrinfo(host, 443)
+        if addr_info:
+            _dns_cache[host] = addr_info[0][-1][0]
+            print(f"[DNS] Cached {host} -> {_dns_cache[host]}")
+    except Exception as e:
+        print(f"[DNS] Failed to resolve {host}: {e}")
+        # Will fall through to domain-based URL on next request — DNS happens in socket layer
 
 def connect_wifi():
-    global _wifi_connecting, _wifi_start_time
+    global _wifi_connecting, _wifi_start_time, _last_wifi_poll
     wlan = network.WLAN(network.STA_IF)
     if not wlan.active():
         wlan.active(True)
     
+    now = time.ticks_ms()
+    
+    # Only poll wlan status at most once every 250ms to prevent overwhelming the CYW43 chip
+    if time.ticks_diff(now, _last_wifi_poll) < 250:
+        return None
+    _last_wifi_poll = now
+    
     if wlan.isconnected():
         _wifi_connecting = False
-        return wlan.ifconfig()[0]
+        ip_addr = wlan.ifconfig()[0]
+        return ip_addr
 
-    now = time.ticks_ms()
     # If not connecting, or if we have been connecting for more than 15 seconds (timeout, retry)
     if not _wifi_connecting or (time.ticks_diff(now, _wifi_start_time) > 15000):
         print(f"Connecting to {config.WIFI_SSID}...")
@@ -45,6 +71,7 @@ def start_ap_mode(ssid="PicoSpotify-Setup"):
 def sync_time(callback=None):
     import usocket as socket
     import ustruct as struct
+    import uselect as select
     
     # List of reliable NTP server IP addresses (bypasses DNS blocking completely)
     ntp_servers = ["162.159.200.1", "216.239.35.0", "129.6.15.28"]
@@ -57,18 +84,25 @@ def sync_time(callback=None):
             NTP_QUERY[0] = 0x1B
             
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.settimeout(0.01) # Ultra-short timeout for maximum animation fluidity
+            s.settimeout(0.0) # Non-blocking socket for select polling
             s.sendto(NTP_QUERY, (server, 123))
+            
+            poller = select.poll()
+            poller.register(s, select.POLLIN)
             
             # Wait for response with high-frequency animation updates
             msg = None
             for _ in range(100): # 100 * 10ms = 1s total wait
                 if callback: callback()
-                try:
-                    msg, address = s.recvfrom(48)
-                    if msg: break
-                except:
-                    pass # Timeout reached, continue loop to keep animation moving
+                
+                # Check for readability with a 10ms timeout (no exceptions raised!)
+                events = poller.poll(10)
+                if events:
+                    try:
+                        msg, address = s.recvfrom(48)
+                        if msg: break
+                    except:
+                        pass
             
             s.close()
             
@@ -97,13 +131,20 @@ def sync_time(callback=None):
 
 def get_access_token(callback=None):
     # Fetch a temporary access token using the refresh token
-    url = "https://accounts.spotify.com/api/token"
-    headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    host = "accounts.spotify.com"
+    _ensure_host_cached(host)  # Lazy one-time DNS — cached for all future calls
+    ip = _dns_cache.get(host, host) # Use cached IP if available, fallback to domain string
+    url = f"https://{ip}/api/token"
+    
+    headers = {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Host": host # MUST supply Host header when connecting directly via IP
+    }
     payload = f"grant_type=refresh_token&refresh_token={config.REFRESH_TOKEN}&client_id={config.CLIENT_ID}&client_secret={config.CLIENT_SECRET}"
     resp = None
     try:
         if callback: callback()
-        print("POSTing to Spotify Token API...")
+        print(f"POSTing to Spotify Token API ({ip})...")
         resp = requests.post(url, data=payload, headers=headers)
         if callback: callback()
         print(f"Token Response Status: {resp.status_code}")
@@ -125,12 +166,19 @@ def get_access_token(callback=None):
 
 def get_current_track_info(access_token, callback=None):
     # Query Spotify 'currently-playing' endpoint
-    url = "https://api.spotify.com/v1/me/player/currently-playing"
-    headers = {"Authorization": f"Bearer {access_token}"}
+    host = "api.spotify.com"
+    _ensure_host_cached(host)  # Lazy one-time DNS — cached for all future calls
+    ip = _dns_cache.get(host, host) # Use cached IP if available, fallback to domain string
+    url = f"https://{ip}/v1/me/player/currently-playing"
+    
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Host": host # MUST supply Host header when connecting directly via IP
+    }
     resp = None
     try:
         if callback: callback()
-        print("Fetching currently playing info...")
+        print(f"Fetching currently playing info ({ip})...")
         # Use stream=True to read chunks and avoid memory overflow
         resp = requests.get(url, headers=headers, stream=True)
         if callback: callback()
@@ -238,44 +286,59 @@ def get_current_track_info(access_token, callback=None):
                 pass
         gc.collect()
 
-def download_album_art(url, filename="/album.jpg", on_progress=None):
+def download_album_art(url, on_progress=None):
     if not url:
-        return False
+        return None
     
+    # Lazy one-time DNS for the image CDN — cached for all future calls
+    host = "i.scdn.co"
+    _ensure_host_cached(host)
+    
+    # Check if url contains the image host and we have its IP cached
+    if host in _dns_cache and url.startswith("https://i.scdn.co/"):
+        ip = _dns_cache[host]
+        # Re-route request URL via cached IP address to bypass blocking DNS lookups
+        url_route = url.replace("https://i.scdn.co/", f"https://{ip}/")
+        headers = {"Host": host}
+        print(f"Downloading artwork to RAM ({ip}): {url}")
+    else:
+        url_route = url
+        headers = {}
+        print(f"Downloading artwork to RAM: {url}")
+        
     resp = None
     try:
-        print(f"Downloading artwork to {filename}: {url}")
-        resp = requests.get(url, stream=True)
+        resp = requests.get(url_route, headers=headers, stream=True)
         if resp.status_code == 200:
             # Get total size if available for progress calculation
             total_size = int(resp.headers.get("Content-Length", 0))
             downloaded = 0
+            chunks = []
             
-            with open(filename, "wb") as f:
-                while True:
-                    chunk = resp.raw.read(512)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    
-                    # Call the animation callback if provided
-                    if on_progress:
-                        on_progress()
-                    
-                    # Print progress every ~5KB
-                    if total_size > 0:
-                        percent = (downloaded / total_size) * 100
-                        if downloaded % 5120 < 512: # Only print occasionally
-                            print(f"Progress: {percent:.1f}% ({downloaded}/{total_size} bytes)")
-                    else:
-                        if downloaded % 5120 < 512:
-                            print(f"Downloaded: {downloaded} bytes")
-                            
-            print("Download complete!")
-            return True
+            while True:
+                chunk = resp.raw.read(512)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                downloaded += len(chunk)
+                
+                # Call the animation callback if provided
+                if on_progress:
+                    on_progress()
+                
+                # Print progress every ~5KB
+                if total_size > 0:
+                    percent = (downloaded / total_size) * 100
+                    if downloaded % 5120 < 512: # Only print occasionally
+                        print(f"Progress: {percent:.1f}% ({downloaded}/{total_size} bytes)")
+                else:
+                    if downloaded % 5120 < 512:
+                        print(f"Downloaded: {downloaded} bytes")
+                        
+            print("Download complete (RAM)!")
+            return b"".join(chunks)
     except Exception as e:
-        print("Artwork download failed:", e)
+        print("Artwork RAM download failed:", e)
     finally:
         if resp:
             try:
@@ -283,7 +346,7 @@ def download_album_art(url, filename="/album.jpg", on_progress=None):
             except:
                 pass
         gc.collect()
-    return False
+    return None
 
 def get_local_time():
     # Returns (HH, MM, SS) adjusted for timezone
