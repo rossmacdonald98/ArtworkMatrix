@@ -3,9 +3,14 @@
 # GPIO_OUT_SET = 0x18, GPIO_OUT_CLR = 0x20. 
 # These are handled in matrix_ui.py direct pointers.
 
-# Wi-Fi Credentials
-WIFI_SSID = "Bryn104"
-WIFI_PASSWORD = "401LandBryn"
+# Wi-Fi Credentials (list of (SSID, PASSWORD) tuples - cycles through on connection failure)
+WIFI_NETWORKS = [
+    ("Bryn104", "401LandBryn"),
+    ("Pixel_7337", "newpass66"),
+    # Add more networks below, e.g.:
+    # ("HomeWiFi", "password123"),
+    # ("OfficeWiFi", "password456"),
+]
 
 # Spotify API Credentials
 # Get these from https://developer.spotify.com/dashboard

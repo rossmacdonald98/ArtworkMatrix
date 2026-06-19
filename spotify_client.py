@@ -9,6 +9,7 @@ import config
 _wifi_connecting = False
 _wifi_start_time = 0
 _last_wifi_poll = 0
+_wifi_index = 0  # Which network in WIFI_NETWORKS to try next
 
 # DNS IP cache to bypass blocking socket.getaddrinfo during active loops
 _dns_cache = {}
@@ -30,7 +31,7 @@ def _ensure_host_cached(host):
         # Will fall through to domain-based URL on next request — DNS happens in socket layer
 
 def connect_wifi():
-    global _wifi_connecting, _wifi_start_time, _last_wifi_poll
+    global _wifi_connecting, _wifi_start_time, _last_wifi_poll, _wifi_index
     wlan = network.WLAN(network.STA_IF)
     if not wlan.active():
         wlan.active(True)
@@ -47,18 +48,70 @@ def connect_wifi():
         ip_addr = wlan.ifconfig()[0]
         return ip_addr
 
-    # If not connecting, or if we have been connecting for more than 15 seconds (timeout, retry)
-    if not _wifi_connecting or (time.ticks_diff(now, _wifi_start_time) > 15000):
-        print(f"Connecting to {config.WIFI_SSID}...")
+    # If currently connecting, check for fast-fail status codes
+    if _wifi_connecting:
         try:
-            wlan.connect(config.WIFI_SSID, config.WIFI_PASSWORD)
-            _wifi_connecting = True
-            _wifi_start_time = now
-        except Exception as e:
-            print(f"Wi-Fi Connection Error: {e}")
+            status = wlan.status()
+        except:
+            status = None
+        # CYW43 status codes: 2=WRONG_PASSWORD, 3=NO_AP_FOUND, 4=CONNECT_FAIL
+        if status in (2, 3, 4):
+            print(f"  Fast fail (code {status}) — moving to next network")
             _wifi_connecting = False
+            _wifi_index = (_wifi_index + 1) % len(config.WIFI_NETWORKS)
+            return None
+        # Also move on after 5 second timeout instead of 15
+        if time.ticks_diff(now, _wifi_start_time) > 5000:
+            print("  Connection timed out — moving to next network")
+            _wifi_connecting = False
+            _wifi_index = (_wifi_index + 1) % len(config.WIFI_NETWORKS)
+            return None
+        return None
+
+    # Not connected and not currently connecting — try the next network
+    ssid, password = config.WIFI_NETWORKS[_wifi_index]
+    print(f"Connecting to [{_wifi_index+1}/{len(config.WIFI_NETWORKS)}] {ssid}...")
+    try:
+        wlan.connect(ssid, password)
+        _wifi_connecting = True
+        _wifi_start_time = now
+    except Exception as e:
+        print(f"Wi-Fi Connection Error: {e}")
+        _wifi_connecting = False
+        _wifi_index = (_wifi_index + 1) % len(config.WIFI_NETWORKS)
             
     return None
+
+def print_network_status():
+    """Print Wi-Fi diagnostics: SSID, IP, signal, DNS cache state."""
+    import network
+    wlan = network.WLAN(network.STA_IF)
+    print("--- NETWORK STATUS ---")
+    print(f"  Active: {wlan.active()}")
+    print(f"  Connected: {wlan.isconnected()}")
+    if wlan.isconnected():
+        ip, mask, gw, dns = wlan.ifconfig()
+        print(f"  SSID: {wlan.config('ssid')}")
+        print(f"  IP: {ip}")
+        print(f"  Gateway: {gw}")
+        print(f"  DNS: {dns}")
+        try:
+            status = wlan.status()
+            # Common MicroPython CYW43 status codes
+            status_map = {0: "IDLE", 1: "CONNECTING", 2: "WRONG_PASSWORD", 3: "NO_AP_FOUND", 4: "CONNECT_FAIL", 5: "GOT_IP", 10: "DISCONNECTED"}
+            desc = status_map.get(status, f"UNKNOWN({status})")
+            print(f"  WLAN Status: {desc}")
+        except:
+            pass
+        try:
+            rssi = wlan.status('rssi')
+            print(f"  Signal: {rssi} dBm")
+        except:
+            pass
+    else:
+        print("  (not connected)")
+    print(f"  DNS Cache: {len(_dns_cache)} entries -> {dict(_dns_cache)}")
+    print("----------------------")
 
 def start_ap_mode(ssid="PicoSpotify-Setup"):
     ap = network.WLAN(network.AP_IF)

@@ -44,8 +44,9 @@ def main():
     idle_timeout_ms = config.IDLE_TIMEOUT_MINUTES * 60 * 1000
     is_playing = False
     last_playing_time_ms = 0
-    splash_showing = False  # Block re-entry until playback actually resumes</parameter>
+    splash_showing = False  # Block re-entry until playback actually resumes
     last_progress_update = 0
+    last_network_print_ms = 0  # Periodic network diagnostics
     current_accent_color = config.PROGRESS_BAR_COLOR
 
     # 2. Setup Loop — static logo stays on screen, zero display updates
@@ -84,6 +85,11 @@ def main():
             # 1. Background Tasks (Limited to 1Hz max)
             if time.ticks_diff(now_ms, last_spotify_check_ms) >= (config.SPOTIFY_POLL_INTERVAL * 1000):
                 last_spotify_check_ms = now_ms
+                
+                # Periodic network diagnostics (every 60 seconds)
+                if time.ticks_diff(now_ms, last_network_print_ms) >= 60000:
+                    spotify_client.print_network_status()
+                    last_network_print_ms = now_ms
                 
                 # Check token (re-authorize every 50 minutes / 3,000,000 ms)
                 if access_token is None or time.ticks_diff(now_ms, last_token_refresh_ms) > 3000000:
