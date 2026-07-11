@@ -90,6 +90,7 @@ def apply_config_json(json_str):
         return True
     except Exception as e:
         print(f"[Config] Failed to apply: {e}")
+        print(f"[Config] Raw JSON ({len(json_str)} chars): {json_str[:200]}")
         return False
 
 def main():

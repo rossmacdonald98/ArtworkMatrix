@@ -37,6 +37,11 @@ class BLEConfig:
         # than the main loop can process (e.g. slider dragging in the UI).
         self._pending = []
         self._pending_max = 8
+        # Chunked write reassembly buffer — the HTML client may need to send
+        # the config JSON in multiple BLE writes if it exceeds the MTU.
+        # We accumulate chunks here until we have a complete JSON object.
+        self._config_buffer = ""
+        self._config_buffer_ms = 0
         
         # Set IRQ handler BEFORE activating the radio — some CYW43 firmware
         # versions need the handler in place to process init events.
@@ -71,6 +76,15 @@ class BLEConfig:
             _t.sleep_ms(1000)
         else:
             raise RuntimeError("BLE radio failed to activate after 3 attempts")
+        
+        # Request a larger MTU so config JSON writes aren't truncated.
+        # Default ATT MTU is 23 bytes (~20 usable) — far too small for our JSON.
+        # 512 bytes is plenty for the full config with multiple Wi-Fi networks.
+        try:
+            self._ble.config(mtu=512)
+            print(f"[BLE] MTU set to {self._ble.config('mtu')}")
+        except Exception as e:
+            print(f"[BLE] Could not set MTU (using default): {e}")
         
         # Register GATT service
         print("[BLE] Registering GATT services...")
@@ -132,14 +146,34 @@ class BLEConfig:
             conn_handle, attr_handle = data
             if attr_handle == self._config_handle:
                 val = self._ble.gatts_read(self._config_handle)
-                json_str = val.decode("utf-8").strip()
-                # Defer: don't call callback from IRQ context!
-                # Cap queue: drop oldest if full to prevent MemoryError
-                if len(self._pending) >= self._pending_max:
-                    self._pending.pop(0)
-                    print("[BLE] Pending queue full, dropped oldest entry")
-                self._pending.append(("config", json_str))
-                print(f"[BLE] Config queued: {json_str[:60]}...")
+                chunk = val.decode("utf-8").strip()
+                
+                # Chunked write protocol: if the chunk doesn't end with '}',
+                # it's a partial write — accumulate in the buffer.
+                # The HTML client sends the full JSON split across multiple writes.
+                import time as _bt
+                now = _bt.ticks_ms()
+                
+                # If buffer is stale (>5s since last chunk), start fresh
+                if self._config_buffer and _bt.ticks_diff(now, self._config_buffer_ms) > 5000:
+                    print("[BLE] Stale config buffer, starting fresh")
+                    self._config_buffer = ""
+                
+                self._config_buffer += chunk
+                self._config_buffer_ms = now
+                
+                # Check if we have a complete JSON object
+                if self._config_buffer and self._config_buffer[-1] == '}':
+                    json_str = self._config_buffer
+                    self._config_buffer = ""
+                    # Defer: don't call callback from IRQ context!
+                    if len(self._pending) >= self._pending_max:
+                        self._pending.pop(0)
+                        print("[BLE] Pending queue full, dropped oldest entry")
+                    self._pending.append(("config", json_str))
+                    print(f"[BLE] Config complete ({len(json_str)} chars): {json_str[:60]}...")
+                else:
+                    print(f"[BLE] Config chunk ({len(chunk)} chars, total {len(self._config_buffer)}), waiting for more...")
             elif attr_handle == self._save_handle:
                 self._pending.append(("save", None))
                 print("[BLE] Save queued")

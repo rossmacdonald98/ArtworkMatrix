@@ -293,7 +293,23 @@
                 const cfg = collectConfig();
                 const json = JSON.stringify(cfg);
                 const enc = new TextEncoder().encode(json);
-                await configChar.writeValue(enc);
+                
+                // BLE writes are limited by the negotiated MTU (typically ~180-250 usable bytes).
+                // Split the JSON into chunks and write them sequentially. The Pico reassembles
+                // them in its IRQ handler, waiting until it sees the closing '}'.
+                const CHUNK_SIZE = 180;  // Safe chunk size for most MTU negotiations
+                let offset = 0;
+                while (offset < enc.length) {
+                    const end = Math.min(offset + CHUNK_SIZE, enc.length);
+                    const chunk = enc.slice(offset, end);
+                    await configChar.writeValue(chunk);
+                    offset = end;
+                    // Small delay between chunks to let the BLE stack process
+                    if (offset < enc.length) {
+                        await new Promise(r => setTimeout(r, 50));
+                    }
+                }
+                
                 currentConfig = cfg;
                 dirty = false;
                 document.getElementById('btnSave').style.background = '#2a2a2a';
