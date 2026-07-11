@@ -142,9 +142,9 @@
         </label>
     </div>
 
-    <button class="btn-save" id="btnSave" onclick="pushConfig()" style="display:none">💾 Save Settings</button>
+    <button class="btn-save" id="btnSave" onclick="pushConfig()" style="display:none">💾 Send to Pico</button>
     <button class="btn-disconnect" id="btnDisconnect" onclick="disconnect()" style="display:none">Disconnect</button>
-    <div class="note">Changes are applied live and persisted to flash automatically.</div>
+    <div class="note">Changes are applied live and persisted to flash automatically (debounced, ~3s after last change).</div>
 
     <script>
         const SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
@@ -282,17 +282,6 @@
                 setStatus('Config sent ✅', 'connected');
             } catch (err) {
                 setStatus('Send failed: ' + err.message);
-            }
-        }
-
-        async function saveToFlash() {
-            try {
-                if (dirty) await pushConfig();
-                const enc = new TextEncoder().encode('save');
-                await saveChar.writeValue(enc);
-                setStatus('Saved to flash ✅', 'connected');
-            } catch (err) {
-                setStatus('Save failed: ' + err.message);
             }
         }
 

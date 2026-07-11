@@ -5,7 +5,7 @@
 
 # Wi-Fi Credentials (list of (SSID, PASSWORD) tuples - cycles through on connection failure)
 WIFI_NETWORKS = [
-    ("Bryn104", "401LandBryn"),
+    ("BT-6KCT35", "bn69YGQLMbEaPT"),
     ("Pixel_7337", "newpass66"),
     # Add more networks below, e.g.:
     # ("HomeWiFi", "password123"),
@@ -18,8 +18,8 @@ CLIENT_ID = "b561bb71a52c4366a99c433051eb92a5"
 CLIENT_SECRET = "081ae69bdf4f423480ce73ed0e1a5710"
 # Follow Spotify Auth Flow to get a persistent Refresh Token
 REFRESH_TOKEN = "AQAxPDQwFS4Xt6jWnEkIRtzbGrzakSPCXJHCgP-Ip0TQKUlNk4TuodOUqMiq2GUk10UsTY9fZnDb07vNMg6wVua0SNpd40TvC5X1WFqilqk3n552VPHQifKSy6sEQxqLC-M"
-SPOTIFY_POLL_INTERVAL = 1 # In seconds (1Hz)
-IDLE_TIMEOUT_MINUTES = 1 # Return to splash screen after this many minutes of no playback
+SPOTIFY_POLL_INTERVAL = 4 # Poll every 4s. Progress bar is locally interpolated smoothly in main.py anyway!
+IDLE_TIMEOUT_MINUTES = 15 # Return to splash screen after this many minutes of no playback
 
 # Display Configuration (64x64 HUB75)
 MATRIX_WIDTH = 64

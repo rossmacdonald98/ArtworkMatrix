@@ -3,6 +3,7 @@ from machine import Pin
 from picographics import PicoGraphics, DISPLAY_INTERSTATE75_64X64
 import config
 import time
+import gc
 import micropython
 import _thread
 
@@ -128,7 +129,7 @@ class HUB75Renderer:
             self.graphics.set_pen(pen)
             self.graphics.text(text, x, y, wordwrap=64, scale=1)
 
-    def transition_slide(self, speed=4):
+    def transition_slide(self, speed=4, on_step=None):
         # The NEW image is currently in self.graphics
         # The OLD image is currently in self.clean_buffer
         new_img = bytearray(self.width * self.height * 2)
@@ -139,25 +140,34 @@ class HUB75Renderer:
         for x_off in range(0, self.width + 1, speed):
             self._composite_slide_viper(old_img, new_img, x_off)
             self.update_display()
+            # Allow caller to do work (BLE polling, watchdog feeding) between steps
+            if on_step:
+                on_step()
             # If speed is 1, add a tiny delay for "cinematic" slow motion
             if speed == 1:
                 time.sleep_ms(15)
             
         # Finalize by saving the new state as the clean base
         self.save_clean_frame()
+        # Explicit cleanup to avoid memory fragmentation
+        del new_img
+        gc.collect()
 
     @micropython.viper
     def get_bottom_brightness(self) -> int:
-        # High-speed brightness sampler for the bottom 8 rows of the artwork
-        p_buf = ptr16(self.processed_buffer)
+        # High-speed brightness sampler for the bottom 8 rows of the artwork.
+        # Reads from self.graphics (logical coords, big-endian) to avoid rotation effects.
+        p_buf = ptr16(self.graphics)
         
         total_brightness = 0
         count = 0
         
-        # Sample the bottom 8 rows (row 56 to 63)
+        # Sample the bottom 8 rows (row 56 to 63) in logical space
         # width = 64, start index = 56 * 64 = 3584
         for i in range(3584, 4096, 2): # Sample every 2nd pixel for speed
-            val = int(p_buf[i])
+            raw = int(p_buf[i])
+            # Byte-swap from big-endian (PicoGraphics native) to LE
+            val = ((raw & 0xFF) << 8) | (raw >> 8)
             # Extract channels (RRRRRGGGGGGBBBBB)
             r = (val >> 11) & 0x1F
             g = (val >> 5) & 0x3F
@@ -168,6 +178,31 @@ class HUB75Renderer:
             total_brightness += (r + g + b)
             count += 1
             
+        return total_brightness // count
+
+    @micropython.viper
+    def get_region_brightness(self, x: int, y: int, w: int, h: int) -> int:
+        """Sample average brightness of a rectangular region in logical space.
+        Used to pick a contrasting color for overlays (clock, etc.)."""
+        p_buf = ptr16(self.graphics)
+        
+        total_brightness = 0
+        count = 0
+        
+        for row in range(h):
+            row_start = (y + row) * 64 + x
+            for col in range(w):
+                raw = int(p_buf[row_start + col])
+                # Byte-swap from big-endian (PicoGraphics native) to LE
+                val = ((raw & 0xFF) << 8) | (raw >> 8)
+                r = (val >> 11) & 0x1F
+                g = (val >> 5) & 0x3F
+                b = val & 0x1F
+                total_brightness += (r + g + b)
+                count += 1
+            
+        if count == 0:
+            return 0
         return total_brightness // count
 
     @micropython.viper
@@ -211,27 +246,32 @@ class HUB75Renderer:
         p_g = ptr8(lut_g)
         p_b = ptr8(lut_b)
         
-        for i in range(4096):
-            # 1. Byte-swap to standardize from Big-Endian to Little-Endian (RRRRRGGGGGGBBBBB)
-            raw = int(p_src[i])
-            val = ((raw & 0xFF) << 8) | (raw >> 8)
-            
-            # 2. De-construct channels
-            r = (val >> 11) & 0x1F
-            g = (val >> 5) & 0x3F
-            b = val & 0x1F
-            
-            # 3. Apply Gamma correction
-            r_new = int(p_r[r])
-            g_new = int(p_g[g])
-            b_new = int(p_b[b])
-            
-            # 4. Apply Contrast (multiply, then clamp)
-            # Read contrast from a shared bytearray for live updates
-            # This is passed as lut_c (a 1-byte array encoding contrast * 100)
-            
-            # 5. Re-pack in standardized LE format
-            p_dest[i] = (r_new << 11) | (g_new << 5) | b_new
+        W = 64
+        
+        for y in range(W):
+            src_row = y * W
+            for x in range(W):
+                i = src_row + x
+                
+                # 1. Byte-swap to standardize from Big-Endian to Little-Endian (RRRRRGGGGGGBBBBB)
+                raw = int(p_src[i])
+                val = ((raw & 0xFF) << 8) | (raw >> 8)
+                
+                # 2. De-construct channels
+                r = (val >> 11) & 0x1F
+                g = (val >> 5) & 0x3F
+                b = val & 0x1F
+                
+                # 3. Apply Gamma correction
+                r_new = int(p_r[r])
+                g_new = int(p_g[g])
+                b_new = int(p_b[b])
+                
+                # 4. Rotate 90° CCW: src(x,y) → dst(y, W-1-x)
+                j = y + (W - 1 - x) * W
+                
+                # 5. Re-pack in standardized LE format, writing to rotated position
+                p_dest[j] = (r_new << 11) | (g_new << 5) | b_new
 
     def stop(self):
         self.running_flag[0] = 1 # Signal the Viper loop to exit
@@ -328,9 +368,5 @@ class HUB75Renderer:
                         t = hold_time
                         while t > 0: t -= 1
                         sio_set[0] = OE_MASK # OE High (Disable)
-
-
-    def show_image_data(self, jpeg_file):
-        pass
 
 

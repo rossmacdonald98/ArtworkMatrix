@@ -22,18 +22,37 @@ _FLAG_WRITE  = bluetooth.FLAG_WRITE
 
 class BLEConfig:
     def __init__(self):
+        print("[BLE] Creating BLE instance...")
         self._ble = bluetooth.BLE()
-        self._ble.active(True)
-        self._ble.irq(self._irq_handler)
         self._conn_handle = None
         self._config_handle = None
         self._save_handle = None
         self._on_config_changed = None
         self._on_save = None
         # Deferred work: ("config", json_str) or ("save", None)
+        # Capped to prevent unbounded memory growth if central writes faster
+        # than the main loop can process (e.g. slider dragging in the UI).
         self._pending = []
+        self._pending_max = 8
+        
+        # Set IRQ handler BEFORE activating the radio — some CYW43 firmware
+        # versions need the handler in place to process init events.
+        print("[BLE] Setting IRQ handler...")
+        self._ble.irq(self._irq_handler)
+        
+        # Give the CYW43 chip time to fully load its firmware after wlan.active(True)
+        # was called in main.py. Without this delay, ble.active(True) can hang
+        # indefinitely waiting for the firmware to respond.
+        print("[BLE] Waiting for CYW43 firmware to settle (2s)...")
+        import time as _t
+        _t.sleep_ms(2000)
+        
+        print("[BLE] Activating BLE radio...")
+        self._ble.active(True)
+        print("[BLE] BLE radio active")
         
         # Register GATT service
+        print("[BLE] Registering GATT services...")
         handles = self._ble.gatts_register_services((
             (_SVC_UUID, (
                 (_CHAR_CONFIG_UUID, _FLAG_READ | _FLAG_WRITE),
@@ -55,12 +74,12 @@ class BLEConfig:
         """Update the readable config value (called after local changes)."""
         try:
             self._ble.gatts_write(self._config_handle, json_str.encode())
-        except:
+        except Exception:
             pass
         if self._conn_handle is not None:
             try:
                 self._ble.gatts_notify(self._conn_handle, self._config_handle, json_str.encode())
-            except:
+            except Exception:
                 pass
     
     def _irq_handler(self, event, data):
@@ -78,6 +97,10 @@ class BLEConfig:
                 val = self._ble.gatts_read(self._config_handle)
                 json_str = val.decode("utf-8").strip()
                 # Defer: don't call callback from IRQ context!
+                # Cap queue: drop oldest if full to prevent MemoryError
+                if len(self._pending) >= self._pending_max:
+                    self._pending.pop(0)
+                    print("[BLE] Pending queue full, dropped oldest entry")
                 self._pending.append(("config", json_str))
                 print(f"[BLE] Config queued: {json_str[:60]}...")
             elif attr_handle == self._save_handle:
@@ -85,23 +108,29 @@ class BLEConfig:
                 print("[BLE] Save queued")
     
     def update(self):
-        """Call periodically from main loop. Processes deferred BLE work."""
+        """Call periodically from main loop. Processes deferred BLE work.
+        Drains the entire pending queue each call to prevent buildup when
+        the central writes rapidly (e.g. slider dragging)."""
         if not self._pending:
             return
-        # Process one item per call to avoid blocking the main loop for too long
-        kind, arg = self._pending.pop(0)
-        if kind == "config" and self._on_config_changed:
-            self._on_config_changed(arg)
-        elif kind == "save" and self._on_save:
-            self._on_save()
+        # Process all pending items — each callback is fast (no I/O)
+        while self._pending:
+            kind, arg = self._pending.pop(0)
+            if kind == "config" and self._on_config_changed:
+                self._on_config_changed(arg)
+            elif kind == "save" and self._on_save:
+                self._on_save()
     
     def _start_advertising(self):
         name = b"PicoSpotify"
         adv = bytearray(b'\x02\x01\x06')  # Flags
         adv += bytearray([len(name) + 1, 0x09]) + name
+        print("[BLE] Setting up advertising data...")
         self._ble.gap_advertise(100_000, adv)
+        print("[BLE] Advertising started")
     
     def start(self):
+        print("[BLE] start() called, beginning advertising...")
         self._start_advertising()
         print("[BLE] Advertising as 'PicoSpotify'...")
     

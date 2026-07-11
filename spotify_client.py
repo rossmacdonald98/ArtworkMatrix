@@ -12,23 +12,47 @@ _last_wifi_poll = 0
 _wifi_index = 0  # Which network in WIFI_NETWORKS to try next
 
 # DNS IP cache to bypass blocking socket.getaddrinfo during active loops
+# Each entry: host -> (ip, timestamp_ms)
+# TTL: 24 hours — stale IPs are cleared on failure or after expiry
 _dns_cache = {}
+_DNS_CACHE_TTL_MS = 24 * 60 * 60 * 1000  # 24 hours
 
 def _ensure_host_cached(host):
     """Lazily resolve and cache a host's IP. Called on first API use per host.
-    Once cached, all subsequent requests use the IP directly (zero DNS blocking)."""
-    if host in _dns_cache:
-        return
+    Once cached, all subsequent requests use the IP directly (zero DNS blocking).
+    Entries expire after _DNS_CACHE_TTL_MS to handle IP changes over long uptimes."""
     import usocket as socket
+    now = time.ticks_ms()
+    if host in _dns_cache:
+        ip, cached_at = _dns_cache[host]
+        # Check TTL expiry
+        if time.ticks_diff(now, cached_at) < _DNS_CACHE_TTL_MS:
+            return
+        # Expired — remove and re-resolve
+        print(f"[DNS] Cache expired for {host}, re-resolving...")
+        del _dns_cache[host]
     try:
         print(f"[DNS] Resolving {host} (one-time)...")
         addr_info = socket.getaddrinfo(host, 443)
         if addr_info:
-            _dns_cache[host] = addr_info[0][-1][0]
-            print(f"[DNS] Cached {host} -> {_dns_cache[host]}")
+            _dns_cache[host] = (addr_info[0][-1][0], now)
+            print(f"[DNS] Cached {host} -> {_dns_cache[host][0]}")
     except Exception as e:
         print(f"[DNS] Failed to resolve {host}: {e}")
         # Will fall through to domain-based URL on next request — DNS happens in socket layer
+
+def _get_cached_ip(host):
+    """Return the cached IP for a host, or the host itself if not cached."""
+    entry = _dns_cache.get(host)
+    if entry:
+        return entry[0]
+    return host
+
+def _invalidate_dns(host):
+    """Remove a host from the DNS cache (call on persistent connection failures)."""
+    if host in _dns_cache:
+        print(f"[DNS] Invalidating cached entry for {host}")
+        del _dns_cache[host]
 
 def connect_wifi():
     global _wifi_connecting, _wifi_start_time, _last_wifi_poll, _wifi_index
@@ -48,11 +72,16 @@ def connect_wifi():
         ip_addr = wlan.ifconfig()[0]
         return ip_addr
 
+    # Guard against empty WIFI_NETWORKS list (e.g. user deleted all via BLE UI)
+    if len(config.WIFI_NETWORKS) == 0:
+        print("[WiFi] No networks configured — cannot connect")
+        return None
+
     # If currently connecting, check for fast-fail status codes
     if _wifi_connecting:
         try:
             status = wlan.status()
-        except:
+        except Exception:
             status = None
         # CYW43 status codes: 2=WRONG_PASSWORD, 3=NO_AP_FOUND, 4=CONNECT_FAIL
         if status in (2, 3, 4):
@@ -101,12 +130,12 @@ def print_network_status():
             status_map = {0: "IDLE", 1: "CONNECTING", 2: "WRONG_PASSWORD", 3: "NO_AP_FOUND", 4: "CONNECT_FAIL", 5: "GOT_IP", 10: "DISCONNECTED"}
             desc = status_map.get(status, f"UNKNOWN({status})")
             print(f"  WLAN Status: {desc}")
-        except:
+        except Exception:
             pass
         try:
             rssi = wlan.status('rssi')
             print(f"  Signal: {rssi} dBm")
-        except:
+        except Exception:
             pass
     else:
         print("  (not connected)")
@@ -154,7 +183,7 @@ def sync_time(callback=None):
                     try:
                         msg, address = s.recvfrom(48)
                         if msg: break
-                    except:
+                    except Exception:
                         pass
             
             s.close()
@@ -186,7 +215,7 @@ def get_access_token(callback=None):
     # Fetch a temporary access token using the refresh token
     host = "accounts.spotify.com"
     _ensure_host_cached(host)  # Lazy one-time DNS — cached for all future calls
-    ip = _dns_cache.get(host, host) # Use cached IP if available, fallback to domain string
+    ip = _get_cached_ip(host)  # Use cached IP if available, fallback to domain string
     url = f"https://{ip}/api/token"
     
     headers = {
@@ -201,6 +230,18 @@ def get_access_token(callback=None):
         resp = requests.post(url, data=payload, headers=headers)
         if callback: callback()
         print(f"Token Response Status: {resp.status_code}")
+        
+        if resp.status_code != 200:
+            print(f"[Spotify] Token API returned HTTP {resp.status_code}")
+            if resp.status_code in (401, 403):
+                print("[Spotify] Refresh token may be expired or revoked")
+            elif resp.status_code == 429:
+                retry_after = resp.headers.get("Retry-After", "unknown")
+                print(f"[Spotify] Rate limited — Retry-After: {retry_after}s")
+            # Invalidate DNS in case the IP went stale
+            _invalidate_dns(host)
+            return None
+        
         data = resp.json()
         token = data.get("access_token")
         if not token:
@@ -208,12 +249,14 @@ def get_access_token(callback=None):
         return token
     except Exception as e:
         print("Token refresh failed:", e)
+        # Invalidate DNS — stale IP could be the cause
+        _invalidate_dns(host)
         return None
     finally:
         if resp:
             try:
                 resp.close()
-            except:
+            except Exception:
                 pass
         gc.collect()
 
@@ -221,7 +264,7 @@ def get_current_track_info(access_token, callback=None):
     # Query Spotify 'currently-playing' endpoint
     host = "api.spotify.com"
     _ensure_host_cached(host)  # Lazy one-time DNS — cached for all future calls
-    ip = _dns_cache.get(host, host) # Use cached IP if available, fallback to domain string
+    ip = _get_cached_ip(host)  # Use cached IP if available, fallback to domain string
     url = f"https://{ip}/v1/me/player/currently-playing"
     
     headers = {
@@ -243,6 +286,12 @@ def get_current_track_info(access_token, callback=None):
             
         if resp.status_code != 200:
             print(f"Error fetching track info: {resp.status_code}")
+            if resp.status_code in (401, 403):
+                print("[Spotify] Access token may be expired")
+            elif resp.status_code == 429:
+                retry_after = resp.headers.get("Retry-After", "unknown")
+                print(f"[Spotify] Rate limited — Retry-After: {retry_after}s")
+            _invalidate_dns(host)
             return None
             
         # Scan for metadata and the smallest image URL
@@ -281,7 +330,7 @@ def get_current_track_info(access_token, callback=None):
                     val = chunk_str[idx_colon+1:idx_end].strip()
                     try:
                         info["progress_ms"] = int(val)
-                    except:
+                    except Exception:
                         pass
             
             # Extract duration_ms
@@ -297,7 +346,7 @@ def get_current_track_info(access_token, callback=None):
                     val = chunk_str[idx_colon+1:idx_end].strip()
                     try:
                         info["duration_ms"] = int(val)
-                    except:
+                    except Exception:
                         pass
 
             # Extract is_playing
@@ -330,12 +379,13 @@ def get_current_track_info(access_token, callback=None):
         return info
     except Exception as e:
         print("Failed to get track info:", e)
+        _invalidate_dns(host)
         return None
     finally:
         if resp:
             try:
                 resp.close()
-            except:
+            except Exception:
                 pass
         gc.collect()
 
@@ -343,19 +393,22 @@ def download_album_art(url, on_progress=None):
     if not url:
         return None
     
+    # Maximum image size to accept — prevents MemoryError on the Pico's limited heap
+    MAX_ART_SIZE = 60 * 1024  # 60 KB — plenty for a 64x64 display
+    
     # Lazy one-time DNS for the image CDN — cached for all future calls
     host = "i.scdn.co"
     _ensure_host_cached(host)
     
     # Check if url contains the image host and we have its IP cached
     if host in _dns_cache and url.startswith("https://i.scdn.co/"):
-        ip = _dns_cache[host]
+        ip = _get_cached_ip(host)
         # Re-route request URL via cached IP address to bypass blocking DNS lookups
         url_route = url.replace("https://i.scdn.co/", f"https://{ip}/")
         headers = {"Host": host}
         print(f"Downloading artwork to RAM ({ip}): {url}")
     else:
-        url_route = url
+        ip = url_route = url
         headers = {}
         print(f"Downloading artwork to RAM: {url}")
         
@@ -365,6 +418,9 @@ def download_album_art(url, on_progress=None):
         if resp.status_code == 200:
             # Get total size if available for progress calculation
             total_size = int(resp.headers.get("Content-Length", 0))
+            if total_size > MAX_ART_SIZE:
+                print(f"[Art] Image too large ({total_size} bytes > {MAX_ART_SIZE} limit) — aborting")
+                return None
             downloaded = 0
             chunks = []
             
@@ -372,8 +428,12 @@ def download_album_art(url, on_progress=None):
                 chunk = resp.raw.read(512)
                 if not chunk:
                     break
-                chunks.append(chunk)
                 downloaded += len(chunk)
+                if downloaded > MAX_ART_SIZE:
+                    print(f"[Art] Exceeded {MAX_ART_SIZE} bytes during download — aborting")
+                    del chunks
+                    return None
+                chunks.append(chunk)
                 
                 # Call the animation callback if provided
                 if on_progress:
@@ -392,11 +452,12 @@ def download_album_art(url, on_progress=None):
             return b"".join(chunks)
     except Exception as e:
         print("Artwork RAM download failed:", e)
+        _invalidate_dns(host)
     finally:
         if resp:
             try:
                 resp.close()
-            except:
+            except Exception:
                 pass
         gc.collect()
     return None
@@ -406,3 +467,24 @@ def get_local_time():
     t = time.time() + (config.TIME_ZONE_OFFSET * 3600)
     tm = time.localtime(t)
     return tm[3], tm[4], tm[5]
+
+# --- Periodic NTP re-sync ---
+# If NTP fails at boot, the clock starts at epoch 0 (2000-01-01).
+# This triggers a re-sync attempt every hour so the clock eventually corrects.
+_last_ntp_resync_ms = 0
+_NTP_RESYNC_INTERVAL_MS = 60 * 60 * 1000  # 1 hour
+
+def maybe_resync_time():
+    """Call periodically from the main loop. Re-syncs NTP every hour.
+    Returns True if a sync attempt was made (and succeeded)."""
+    global _last_ntp_resync_ms
+    now = time.ticks_ms()
+    if time.ticks_diff(now, _last_ntp_resync_ms) < _NTP_RESYNC_INTERVAL_MS:
+        return False
+    _last_ntp_resync_ms = now
+    # Only re-sync if the clock looks wrong (year < 2024)
+    tm = time.localtime()
+    if tm[0] < 2024:
+        print("[NTP] Clock looks wrong, attempting re-sync...")
+        return sync_time()
+    return False

@@ -100,13 +100,17 @@ def main():
     load_persisted_config()
     
     # Initialize Matrix & Graphics
+    print("[BOOT] Initializing HUB75 renderer...")
     renderer = HUB75Renderer()
     jd = jpegdec.JPEG(renderer.graphics)
+    print("[BOOT] Renderer ready, Core 1 display thread started")
     
     # Draw hardcoded splash screen ONCE — never touched again until first artwork
+    print("[BOOT] Drawing splash screen...")
     draw_splash(renderer)
     renderer.update_display()
     renderer.save_clean_frame()  # So transition_slide wipes from splash → artwork
+    print("[BOOT] Splash screen displayed")
     
     # Progress bar state
     track_progress = 0
@@ -122,41 +126,47 @@ def main():
     last_network_print_ms = 0  # Periodic network diagnostics
     current_accent_color = config.PROGRESS_BAR_COLOR
 
-    # Initialize BLE Config Service (runs in background via IRQ)
+    # --- BLE Config Service (runs in background via IRQ) ---
+    # Define deferred-save state BEFORE the try block so the main loop can
+    # always reference these names even if BLE fails to start.
+    _pending_save = [False]
+    _last_save_tick = [0]
+    
+    def do_save():
+        try:
+            d = {
+                "WIFI_NETWORKS": config.WIFI_NETWORKS,
+                "BRIGHTNESS": config.BRIGHTNESS,
+                "TRANSITION_SPEED": config.TRANSITION_SPEED,
+                "IDLE_TIMEOUT_MINUTES": config.IDLE_TIMEOUT_MINUTES,
+                "SHOW_PROGRESS": config.SHOW_PROGRESS,
+                "SHOW_CLOCK": config.SHOW_CLOCK,
+                "TIME_ZONE_OFFSET": config.TIME_ZONE_OFFSET,
+                "GAMMA": config.GAMMA,
+                "CONTRAST": config.CONTRAST,
+            }
+            with open("/config.json", "w") as f:
+                json.dump(d, f)
+            print("[Config] Saved to /config.json")
+        except Exception as e:
+            print(f"[Config] Save failed: {e}")
+    
     ble_cfg = None
     try:
         from ble_config import BLEConfig
         
+        # On the Pico 2 W, Wi-Fi and Bluetooth share the CYW43439 chip.
+        # The chip must be powered on via network.WLAN before BLE can activate.
+        # This also lets BLE init succeed even if the setup loop hasn't run yet.
+        print("[BOOT] Powering on CYW43439 wireless chip...")
+        import network as _net
+        _wlan = _net.WLAN(_net.STA_IF)
+        _wlan.active(True)
+        print("[BOOT] CYW43439 chip active")
+        
+        print("[BOOT] Starting BLE config service...")
         ble_cfg = BLEConfig()
         ble_cfg.set_config_json(build_config_json())
-        
-        def ble_save_handler():
-            # Legacy support — same as config handler now
-            pass
-        
-        import utime as btime
-        _last_save_tick = [0]
-        _pending_save = [False]
-        _last_save_tick = [0]
-        
-        def do_save():
-            try:
-                d = {
-                    "WIFI_NETWORKS": config.WIFI_NETWORKS,
-                    "BRIGHTNESS": config.BRIGHTNESS,
-                    "TRANSITION_SPEED": config.TRANSITION_SPEED,
-                    "IDLE_TIMEOUT_MINUTES": config.IDLE_TIMEOUT_MINUTES,
-                    "SHOW_PROGRESS": config.SHOW_PROGRESS,
-                    "SHOW_CLOCK": config.SHOW_CLOCK,
-                    "TIME_ZONE_OFFSET": config.TIME_ZONE_OFFSET,
-                    "GAMMA": config.GAMMA,
-                    "CONTRAST": config.CONTRAST,
-                }
-                with open("/config.json", "w") as f:
-                    json.dump(d, f)
-                print("[Config] Saved to /config.json")
-            except Exception as e:
-                print(f"[Config] Save failed: {e}")
         
         def ble_config_handler(json_str):
             if apply_config_json(json_str):
@@ -169,7 +179,11 @@ def main():
                 # Debounced save: flag for main loop
                 _pending_save[0] = True
         
-        ble_cfg.set_callbacks(on_config_changed=ble_config_handler, on_save=ble_config_handler)
+        def ble_save_handler():
+            # Explicit save request from the save characteristic
+            _pending_save[0] = True
+        
+        ble_cfg.set_callbacks(on_config_changed=ble_config_handler, on_save=ble_save_handler)
         ble_cfg.start()
         print("[BLE] Config service started")
     except Exception as e:
@@ -183,10 +197,11 @@ def main():
     first_artwork_displayed = False
 
     # 2. Setup Loop — static logo stays on screen, zero display updates
-    print("Entering Setup Loop...")
+    print("[BOOT] Entering Setup Loop...")
     setup_state = "WIFI"
     setup_complete = False
     last_poll = 0
+    _setup_attempt = 0
     
     while not setup_complete:
         # Poll Wi-Fi / NTP at ~10Hz — fast enough to not add latency, slow enough to not spam
@@ -195,31 +210,63 @@ def main():
             time.sleep_ms(10)
             continue
         last_poll = now
+        _setup_attempt += 1
         
         if setup_state == "WIFI":
-            if spotify_client.connect_wifi():
+            ip = spotify_client.connect_wifi()
+            if ip:
+                print(f"[SETUP] Wi-Fi connected: {ip}")
                 setup_state = "TIME"
+            elif _setup_attempt % 20 == 0:  # Every ~2 seconds
+                print(f"[SETUP] Still waiting for Wi-Fi... (attempt {_setup_attempt})")
         
         elif setup_state == "TIME":
-            spotify_client.sync_time()
+            print("[SETUP] Syncing NTP time...")
+            ok = spotify_client.sync_time()
+            print(f"[SETUP] NTP sync {'succeeded' if ok else 'failed (continuing)'}")
             setup_state = "COMPLETE"
             
         elif setup_state == "COMPLETE":
+            print("[SETUP] Setup complete!")
             setup_complete = True
     
     led.off() # LED off means "Running normally"
     print("Starting Main Loop...")
     
+    # Hardware watchdog: auto-reboots if the main loop hangs for >8 seconds
+    # (e.g. stuck in network call, transition_slide, or MemoryError loop)
+    wdt = machine.WDT(timeout=8000)
+    wdt.feed()
+    
+    _last_gc_ms = 0
+    _last_heartbeat_ms = 0
+    _loop_count = 0
+    
+    print("[BOOT] === Main loop starting ===")
+    
     while True:
         try:
-            gc.collect()
             now_ms = time.ticks_ms()
+            wdt.feed()  # Kick the watchdog every iteration
+            _loop_count += 1
+            
+            # Heartbeat every 10 seconds — confirms the loop is alive
+            if time.ticks_diff(now_ms, _last_heartbeat_ms) >= 10000:
+                free = gc.mem_free()
+                print(f"[HEARTBEAT] loop=#{_loop_count} free_mem={free}B token={'yes' if access_token else 'no'} art_url={'set' if current_art_url else 'none'} playing={is_playing}")
+                _last_heartbeat_ms = now_ms
+            
+            # Periodic GC every 5 seconds (not every iteration — saves CPU)
+            if time.ticks_diff(now_ms, _last_gc_ms) >= 5000:
+                gc.collect()
+                _last_gc_ms = now_ms
 
             # Process any deferred BLE work
             if ble_cfg:
                 ble_cfg.update()
             # Debounced flash save (at most once per 3 seconds)
             if _pending_save[0] and time.ticks_diff(now_ms, _last_save_tick[0]) > 3000:
+                print("[SAVE] Writing config.json to flash...")
                 do_save()
                 _pending_save[0] = False
                 _last_save_tick[0] = now_ms
@@ -233,28 +280,64 @@ def main():
                     spotify_client.print_network_status()
                     last_network_print_ms = now_ms
                 
+                # Periodic NTP re-sync (every hour, only if clock is wrong)
+                spotify_client.maybe_resync_time()
+                
                 # Check token (re-authorize every 50 minutes / 3,000,000 ms)
                 if access_token is None or time.ticks_diff(now_ms, last_token_refresh_ms) > 3000000:
-                    print("Refreshing access token...")
-                    access_token = spotify_client.get_access_token()
-                    last_token_refresh_ms = now_ms
+                    print("[POLL] Refreshing access token...")
+                    _t0 = time.ticks_ms()
+                    new_token = spotify_client.get_access_token()
+                    _t1 = time.ticks_ms()
+                    if new_token:
+                        access_token = new_token
+                        last_token_refresh_ms = now_ms
+                        print(f"[POLL] Token refreshed OK ({time.ticks_diff(_t1, _t0)}ms)")
+                    else:
+                        # Token refresh failed — retry sooner (30s) instead of waiting 50 min
+                        last_token_refresh_ms = time.ticks_add(now_ms, -2970000)
+                        print(f"[POLL] Token refresh FAILED ({time.ticks_diff(_t1, _t0)}ms), will retry in ~30s")
+                
+                # Skip track info poll if we don't have a valid token
+                if access_token is None:
+                    print("[POLL] No valid token, skipping track info fetch")
+                    continue
                 
                 # Check track info
+                _t0 = time.ticks_ms()
                 info = spotify_client.get_current_track_info(access_token)
+                _t1 = time.ticks_ms()
+                print(f"[POLL] Track info fetch took {time.ticks_diff(_t1, _t0)}ms")
                 if info:
                     new_url = info["url"]
                     if new_url and new_url != current_art_url and not splash_showing:
+                        print(f"[POLL] New artwork detected: {new_url}")
+                        _t0 = time.ticks_ms()
                         img_data = spotify_client.download_album_art(new_url)
+                        _t1 = time.ticks_ms()
                         if img_data:
+                            print(f"[POLL] Artwork downloaded ({len(img_data)}B, {time.ticks_diff(_t1, _t0)}ms)")
                             current_art_url = new_url
+                            print("[POLL] Decoding JPEG...")
                             jd.open_RAM(img_data)
                             jd.decode(0, 0, jpegdec.JPEG_SCALE_FULL)
                             del img_data
                             gc.collect()
-                            renderer.transition_slide(speed=config.TRANSITION_SPEED) 
+                            # Feed watchdog + process BLE during the blocking transition
+                            def _on_transition_step():
+                                wdt.feed()
+                                if ble_cfg:
+                                    ble_cfg.update()
+                            print(f"[POLL] Starting slide transition (speed={config.TRANSITION_SPEED})...")
+                            _t0 = time.ticks_ms()
+                            renderer.transition_slide(speed=config.TRANSITION_SPEED, on_step=_on_transition_step) 
+                            _t1 = time.ticks_ms()
+                            print(f"[POLL] Transition complete ({time.ticks_diff(_t1, _t0)}ms)")
                             first_artwork_displayed = True
                             brightness = renderer.get_bottom_brightness()
                             current_accent_color = (0, 0, 0) if brightness > 60 else (255, 255, 255)
+                        else:
+                            print(f"[POLL] Artwork download FAILED ({time.ticks_diff(_t1, _t0)}ms)")
                     
                     track_progress, track_duration, is_playing = info["progress_ms"], info["duration_ms"], info["is_playing"]
                     last_progress_update = now_ms
@@ -262,8 +345,11 @@ def main():
                         last_playing_time_ms = now_ms
                         if splash_showing:
                             # Playback resumed — allow the next poll to transition back
+                            print("[POLL] Playback resumed, clearing splash state")
                             splash_showing = False
                             current_art_url = None
+                else:
+                    print("[POLL] No track info returned (nothing playing or error)")
 
             if first_artwork_displayed:
                 renderer.restore_clean_frame()
@@ -275,12 +361,26 @@ def main():
                         renderer.graphics.rectangle(0, config.PROGRESS_BAR_Y, bar_width, config.PROGRESS_BAR_HEIGHT)
                 if config.SHOW_CLOCK:
                     hh, mm, ss = spotify_client.get_local_time()
-                    renderer.draw_text(f"{hh:02}:{mm:02}", config.CLOCK_POSITION[0], config.CLOCK_POSITION[1], config.CLOCK_COLOR)
+                    # Sample brightness behind the clock to pick a contrasting color
+                    # Clock text is ~5 chars × 4px wide = 20px, 5px tall
+                    _cw = 20
+                    _ch = 5
+                    _cx = config.CLOCK_POSITION[0]
+                    _cy = config.CLOCK_POSITION[1]
+                    # Clamp to screen bounds
+                    if _cx + _cw > 64: _cw = 64 - _cx
+                    if _cy + _ch > 64: _ch = 64 - _cy
+                    if _cw > 0 and _ch > 0:
+                        _clock_bg = renderer.get_region_brightness(_cx, _cy, _cw, _ch)
+                        _clock_color = (0, 0, 0) if _clock_bg > 60 else (255, 255, 255)
+                    else:
+                        _clock_color = config.CLOCK_COLOR
+                    renderer.draw_text(f"{hh:02}:{mm:02}", _cx, _cy, _clock_color)
                 
                 # Idle timeout: return to splash after inactivity
                 if not is_playing and _idle_ref[0] > 0:
                     if time.ticks_diff(now_ms, last_playing_time_ms) > _idle_ref[0]:
-                        print("Idle timeout reached — returning to splash screen")
+                        print(f"[IDLE] Timeout reached ({_idle_ref[0]//60000}min) — returning to splash screen")
                         draw_splash(renderer)
                         renderer.save_clean_frame()
                         splash_showing = True
@@ -294,9 +394,15 @@ def main():
             time.sleep_ms(1)
             
         except Exception as e:
-            import gc
-            print(f"Error in main loop: {e}")
+            import sys
+            print(f"[ERROR] Main loop exception: {e}")
+            try:
+                import sys as _sys
+                _sys.print_exception(e)
+            except Exception:
+                pass
             gc.collect()
+            print(f"[ERROR] Recovering, free_mem={gc.mem_free()}B, sleeping 1s...")
             time.sleep(1)
 
 
