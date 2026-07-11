@@ -1,0 +1,9 @@
+name: artworkmatrix
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - qrcode[pil]==8.2
+      - pillow==12.3.0
