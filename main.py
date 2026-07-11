@@ -131,6 +131,9 @@ def main():
     # always reference these names even if BLE fails to start.
     _pending_save = [False]
     _last_save_tick = [0]
+    # Flag: set by BLE handler when Wi-Fi credentials change, so the setup loop
+    # can reset the Wi-Fi state and retry with the new credentials.
+    _wifi_config_changed = [False]
     
     def do_save():
         try:
@@ -176,6 +179,8 @@ def main():
                 renderer.brightness_scale[0] = int(config.BRIGHTNESS * 100)
                 # Rebuild gamma LUTs (handles both gamma + contrast)
                 renderer.rebuild_gamma_luts()
+                # Flag Wi-Fi reset so setup loop / main loop picks up new credentials
+                _wifi_config_changed[0] = True
                 # Debounced save: flag for main loop
                 _pending_save[0] = True
         
@@ -186,8 +191,24 @@ def main():
         ble_cfg.set_callbacks(on_config_changed=ble_config_handler, on_save=ble_save_handler)
         ble_cfg.start()
         print("[BLE] Config service started")
+        
+        # Helper to push Pico state to the BLE status characteristic
+        def set_ble_status(state, **extra):
+            if not ble_cfg:
+                return
+            d = {"state": state}
+            d.update(extra)
+            try:
+                ble_cfg.set_status(json.dumps(d))
+            except Exception:
+                pass
+        
+        set_ble_status("booting")
     except Exception as e:
         print(f"[BLE] Failed to start: {e}")
+        
+        def set_ble_status(state, **extra):
+            pass  # No-op if BLE didn't start
 
     # Spotify State
     access_token = None
@@ -202,6 +223,18 @@ def main():
     setup_complete = False
     last_poll = 0
     _setup_attempt = 0
+    _wifi_start_ms = time.ticks_ms()
+    _qr_shown = False
+    set_ble_status("wifi_connecting")
+    
+    # Try to load QR code data (for WiFi failure fallback)
+    _qr_data = None
+    try:
+        from qr_data import QR_CODE_DATA
+        _qr_data = QR_CODE_DATA
+        print("[BOOT] QR code data loaded (will show if WiFi fails for 30s)")
+    except ImportError:
+        print("[BOOT] No qr_data.py found — QR fallback disabled")
     
     while not setup_complete:
         # Poll Wi-Fi / NTP at ~10Hz — fast enough to not add latency, slow enough to not spam
@@ -212,18 +245,44 @@ def main():
         last_poll = now
         _setup_attempt += 1
         
+        # Process BLE work even during setup — this is critical when the QR
+        # code is showing and the user is sending new Wi-Fi credentials.
+        if ble_cfg:
+            ble_cfg.update()
+        
+        # If BLE config changed Wi-Fi credentials, reset and retry
+        if _wifi_config_changed[0]:
+            _wifi_config_changed[0] = False
+            spotify_client.reset_wifi_state()
+            _wifi_start_ms = time.ticks_ms()
+            _qr_shown = False  # Hide QR — splash will redraw if WiFi still fails
+            draw_splash(renderer)
+            renderer.update_display()
+            print("[SETUP] Wi-Fi credentials updated via BLE, retrying...")
+        
         if setup_state == "WIFI":
             ip = spotify_client.connect_wifi()
             if ip:
                 print(f"[SETUP] Wi-Fi connected: {ip}")
+                set_ble_status("ntp_syncing")
                 setup_state = "TIME"
-            elif _setup_attempt % 20 == 0:  # Every ~2 seconds
-                print(f"[SETUP] Still waiting for Wi-Fi... (attempt {_setup_attempt})")
+            else:
+                # Show QR code on display after 30s of WiFi failure
+                if not _qr_shown and _qr_data and time.ticks_diff(now, _wifi_start_ms) > 30000:
+                    print("[SETUP] WiFi failed for 30s — showing QR code on display")
+                    set_ble_status("wifi_failed", message="Scan QR to configure WiFi")
+                    mv = memoryview(renderer.graphics)
+                    mv[:8192] = _qr_data
+                    renderer.update_display()
+                    _qr_shown = True
+                elif _setup_attempt % 20 == 0:  # Every ~2 seconds
+                    print(f"[SETUP] Still waiting for Wi-Fi... (attempt {_setup_attempt})")
         
         elif setup_state == "TIME":
             print("[SETUP] Syncing NTP time...")
             ok = spotify_client.sync_time()
             print(f"[SETUP] NTP sync {'succeeded' if ok else 'failed (continuing)'}")
+            set_ble_status("running")
             setup_state = "COMPLETE"
             
         elif setup_state == "COMPLETE":
@@ -254,6 +313,8 @@ def main():
             if time.ticks_diff(now_ms, _last_heartbeat_ms) >= 10000:
                 free = gc.mem_free()
                 print(f"[HEARTBEAT] loop=#{_loop_count} free_mem={free}B token={'yes' if access_token else 'no'} art_url={'set' if current_art_url else 'none'} playing={is_playing}")
+                # Push state to BLE so the config page can show it
+                set_ble_status("running", playing=is_playing, has_token=access_token is not None, free_mem=free)
                 _last_heartbeat_ms = now_ms
             
             # Periodic GC every 5 seconds (not every iteration — saves CPU)
@@ -264,6 +325,12 @@ def main():
             # Process any deferred BLE work
             if ble_cfg:
                 ble_cfg.update()
+            # If BLE config changed Wi-Fi credentials, reset and retry
+            if _wifi_config_changed[0]:
+                _wifi_config_changed[0] = False
+                spotify_client.reset_wifi_state()
+                access_token = None  # Force token re-fetch on new connection
+                print("[MAIN] Wi-Fi credentials updated via BLE, resetting connection...")
             # Debounced flash save (at most once per 3 seconds)
             if _pending_save[0] and time.ticks_diff(now_ms, _last_save_tick[0]) > 3000:
                 print("[SAVE] Writing config.json to flash...")

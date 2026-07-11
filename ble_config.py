@@ -16,9 +16,11 @@ _SVC_UUID = bluetooth.UUID("6E400001-B5A3-F393-E0A9-E50E24DCCA9E")
 # We use a single writable JSON characteristic for simplicity
 _CHAR_CONFIG_UUID = bluetooth.UUID("6E400002-B5A3-F393-E0A9-E50E24DCCA9E")  # Read/Write JSON
 _CHAR_SAVE_UUID   = bluetooth.UUID("6E400003-B5A3-F393-E0A9-E50E24DCCA9E")  # Write 'save' to persist
+_CHAR_STATUS_UUID = bluetooth.UUID("6E400004-B5A3-F393-E0A9-E50E24DCCA9E")  # Read/Notify: Pico state JSON
 
 _FLAG_READ   = bluetooth.FLAG_READ
 _FLAG_WRITE  = bluetooth.FLAG_WRITE
+_FLAG_NOTIFY = bluetooth.FLAG_NOTIFY
 
 class BLEConfig:
     def __init__(self):
@@ -27,6 +29,7 @@ class BLEConfig:
         self._conn_handle = None
         self._config_handle = None
         self._save_handle = None
+        self._status_handle = None
         self._on_config_changed = None
         self._on_save = None
         # Deferred work: ("config", json_str) or ("save", None)
@@ -40,16 +43,34 @@ class BLEConfig:
         print("[BLE] Setting IRQ handler...")
         self._ble.irq(self._irq_handler)
         
-        # Give the CYW43 chip time to fully load its firmware after wlan.active(True)
-        # was called in main.py. Without this delay, ble.active(True) can hang
-        # indefinitely waiting for the firmware to respond.
-        print("[BLE] Waiting for CYW43 firmware to settle (2s)...")
+        # CRITICAL: After a soft reboot (e.g. code upload), the CYW43 chip is
+        # NOT fully reset. The BLE controller can be left in a partially-active
+        # state from the previous run, causing active(True) to hang indefinitely.
+        # Force a clean shutdown first, then wait for the firmware to settle.
+        print("[BLE] Resetting BLE radio (clearing stale state from soft reboot)...")
+        try:
+            self._ble.active(False)
+        except Exception:
+            pass  # Ignore errors if it was never activated
         import time as _t
+        _t.sleep_ms(500)
+        
+        print("[BLE] Waiting for CYW43 firmware to settle (2s)...")
         _t.sleep_ms(2000)
         
-        print("[BLE] Activating BLE radio...")
-        self._ble.active(True)
-        print("[BLE] BLE radio active")
+        # Retry loop — active(True) can occasionally fail on first attempt
+        for _attempt in range(3):
+            print(f"[BLE] Activating BLE radio (attempt {_attempt + 1}/3)...")
+            try:
+                self._ble.active(True)
+                if self._ble.active():
+                    print("[BLE] BLE radio active")
+                    break
+            except Exception as e:
+                print(f"[BLE] Activation attempt {_attempt + 1} failed: {e}")
+            _t.sleep_ms(1000)
+        else:
+            raise RuntimeError("BLE radio failed to activate after 3 attempts")
         
         # Register GATT service
         print("[BLE] Registering GATT services...")
@@ -57,13 +78,17 @@ class BLEConfig:
             (_SVC_UUID, (
                 (_CHAR_CONFIG_UUID, _FLAG_READ | _FLAG_WRITE),
                 (_CHAR_SAVE_UUID, _FLAG_WRITE),
+                (_CHAR_STATUS_UUID, _FLAG_READ | _FLAG_NOTIFY),
             )),
         ))
         print(f"[BLE] GATT handles: {handles}")
         inner = handles[0]
         self._config_handle = inner[0]
         self._save_handle = inner[1]
-        print(f"[BLE] Config service registered (config={self._config_handle}, save={self._save_handle})")
+        self._status_handle = inner[2]
+        # Initialize status to empty
+        self._ble.gatts_write(self._status_handle, b'{}')
+        print(f"[BLE] Config service registered (config={self._config_handle}, save={self._save_handle}, status={self._status_handle})")
     
     def set_callbacks(self, on_config_changed=None, on_save=None):
         """Set callbacks: on_config_changed(new_json_str), on_save()"""
@@ -79,6 +104,18 @@ class BLEConfig:
         if self._conn_handle is not None:
             try:
                 self._ble.gatts_notify(self._conn_handle, self._config_handle, json_str.encode())
+            except Exception:
+                pass
+
+    def set_status(self, status_json):
+        """Update the Pico state characteristic (e.g. WiFi connecting, running, etc.)."""
+        try:
+            self._ble.gatts_write(self._status_handle, status_json.encode())
+        except Exception:
+            pass
+        if self._conn_handle is not None:
+            try:
+                self._ble.gatts_notify(self._conn_handle, self._status_handle, status_json.encode())
             except Exception:
                 pass
     

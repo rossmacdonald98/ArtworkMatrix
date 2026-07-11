@@ -106,6 +106,15 @@
     <h1>🎵 PicoSpotify Config</h1>
     <div class="status" id="status">Disconnected</div>
 
+    <div class="section" id="picoStateSection" style="display:none">
+        <h2>📡 Pico State</h2>
+        <label><span class="label-text">State</span><span id="picoState" style="color:#1DB954;font-weight:600">—</span></label>
+        <label><span class="label-text">Playing</span><span id="picoPlaying" style="color:#aaa">—</span></label>
+        <label><span class="label-text">Token</span><span id="picoToken" style="color:#aaa">—</span></label>
+        <label><span class="label-text">Free Memory</span><span id="picoMem" style="color:#aaa">—</span></label>
+        <label><span class="label-text">Message</span><span id="picoMsg" style="color:#aaa">—</span></label>
+    </div>
+
     <button class="btn-connect" id="btnConnect" onclick="connect()">Connect via Bluetooth</button>
 
     <div class="section" id="wifiSection" style="display:none">
@@ -150,13 +159,16 @@
         const SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
         const CONFIG_UUID  = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
         const SAVE_UUID    = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+        const STATUS_UUID  = '6e400004-b5a3-f393-e0a9-e50e24dcca9e';
 
         let device = null;
         let server = null;
         let configChar = null;
         let saveChar = null;
+        let statusChar = null;
         let currentConfig = {};
         let dirty = false;
+        let statusPollTimer = null;
 
         function updateSlider(id) {
             const s = document.getElementById(id);
@@ -197,13 +209,21 @@
                 const service = await server.getPrimaryService(SERVICE_UUID);
                 configChar = await service.getCharacteristic(CONFIG_UUID);
                 saveChar = await service.getCharacteristic(SAVE_UUID);
+                statusChar = await service.getCharacteristic(STATUS_UUID);
 
                 // Read current config
                 const val = await configChar.readValue();
                 currentConfig = JSON.parse(new TextDecoder().decode(val));
                 setStatus('Connected ✅', 'connected');
 
+                // Read initial Pico state
+                await refreshPicoState();
+
+                // Start polling Pico state every 5 seconds
+                statusPollTimer = setInterval(refreshPicoState, 5000);
+
                 populateUI(currentConfig);
+                show('picoStateSection');
                 show('wifiSection');
                 show('displaySection');
                 show('btnSave');
@@ -285,13 +305,38 @@
             }
         }
 
+        async function refreshPicoState() {
+            if (!statusChar) return;
+            try {
+                const val = await statusChar.readValue();
+                const data = JSON.parse(new TextDecoder().decode(val));
+                const stateLabels = {
+                    'booting': 'Booting...',
+                    'wifi_connecting': 'Connecting to Wi-Fi...',
+                    'wifi_failed': 'Wi-Fi Failed',
+                    'ntp_syncing': 'Syncing Time...',
+                    'running': 'Running',
+                };
+                document.getElementById('picoState').textContent = stateLabels[data.state] || data.state || '—';
+                document.getElementById('picoPlaying').textContent = data.playing != null ? (data.playing ? 'Yes' : 'No') : '—';
+                document.getElementById('picoToken').textContent = data.has_token != null ? (data.has_token ? 'Valid' : 'None') : '—';
+                document.getElementById('picoMem').textContent = data.free_mem != null ? data.free_mem + ' B' : '—';
+                document.getElementById('picoMsg').textContent = data.message || '—';
+            } catch (err) {
+                console.error('State poll failed:', err);
+            }
+        }
+
         async function disconnect() {
+            if (statusPollTimer) { clearInterval(statusPollTimer); statusPollTimer = null; }
             if (server) await server.disconnect();
             device = null;
             server = null;
             configChar = null;
             saveChar = null;
+            statusChar = null;
             setStatus('Disconnected');
+            hide('picoStateSection');
             hide('wifiSection');
             hide('displaySection');
             hide('btnSave');

@@ -11,6 +11,22 @@ _wifi_start_time = 0
 _last_wifi_poll = 0
 _wifi_index = 0  # Which network in WIFI_NETWORKS to try next
 
+def reset_wifi_state():
+    """Force Wi-Fi to re-attempt connection with current config.WIFI_NETWORKS.
+    Call this after BLE config changes the Wi-Fi credentials."""
+    global _wifi_connecting, _wifi_start_time, _last_wifi_poll, _wifi_index
+    print("[WiFi] Resetting Wi-Fi state — will retry with updated credentials")
+    try:
+        wlan = network.WLAN(network.STA_IF)
+        if wlan.isconnected():
+            wlan.disconnect()
+    except Exception:
+        pass
+    _wifi_connecting = False
+    _wifi_start_time = 0
+    _last_wifi_poll = 0
+    _wifi_index = 0
+
 # DNS IP cache to bypass blocking socket.getaddrinfo during active loops
 # Each entry: host -> (ip, timestamp_ms)
 # TTL: 24 hours — stale IPs are cleared on failure or after expiry
