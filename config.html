@@ -293,31 +293,41 @@
                 const cfg = collectConfig();
                 const json = JSON.stringify(cfg);
                 const enc = new TextEncoder().encode(json);
-                
-                // BLE writes are limited by the negotiated MTU (typically ~180-250 usable bytes).
-                // Split the JSON into chunks and write them sequentially. The Pico reassembles
-                // them in its IRQ handler, waiting until it sees the closing '}'.
-                const CHUNK_SIZE = 180;  // Safe chunk size for most MTU negotiations
+                console.log(`Sending config: ${json.length} chars, ${enc.length} bytes`);
+
+                // BLE writes are limited by the negotiated MTU. The default ATT MTU
+                // is 23 bytes (20 usable). Even after MTU negotiation, some stacks
+                // limit writes to ~200 bytes. We split into small chunks and send
+                // them sequentially — the Pico reassembles them in its IRQ handler.
+                const CHUNK_SIZE = 100;  // Conservative — fits in any negotiated MTU
                 let offset = 0;
+                let chunkNum = 0;
                 while (offset < enc.length) {
                     const end = Math.min(offset + CHUNK_SIZE, enc.length);
-                    const chunk = enc.slice(offset, end);
-                    await configChar.writeValue(chunk);
+                    // Create a fresh ArrayBuffer for each chunk (some BLE stacks
+                    // behave better with a standalone buffer vs a typed array view)
+                    const chunkBuf = new ArrayBuffer(end - offset);
+                    new Uint8Array(chunkBuf).set(enc.subarray(offset, end));
+                    await configChar.writeValue(chunkBuf);
+                    chunkNum++;
+                    console.log(`Sent chunk ${chunkNum}: ${end - offset} bytes (offset ${offset}-${end} of ${enc.length})`);
                     offset = end;
-                    // Small delay between chunks to let the BLE stack process
+                    // Delay between chunks to let the BLE stack process each write
                     if (offset < enc.length) {
-                        await new Promise(r => setTimeout(r, 50));
+                        await new Promise(r => setTimeout(r, 100));
                     }
                 }
-                
+                console.log(`All ${chunkNum} chunks sent`);
+
                 currentConfig = cfg;
                 dirty = false;
                 document.getElementById('btnSave').style.background = '#2a2a2a';
                 document.getElementById('btnSave').style.color = '#1DB954';
                 document.getElementById('btnSave').textContent = '💾 Send to Pico';
-                setStatus('Config sent ✅', 'connected');
+                setStatus(`Config sent ✅ (${chunkNum} chunks)`, 'connected');
             } catch (err) {
                 setStatus('Send failed: ' + err.message);
+                console.error('pushConfig error:', err);
             }
         }
 

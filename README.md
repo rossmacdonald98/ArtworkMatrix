@@ -76,13 +76,18 @@ ArtworkMatrix/
 ├── config.py            # Static configuration defaults (overridden by config.json)
 ├── ble_config.py        # BLE GATT server for wireless configuration
 ├── config.html          # Web Bluetooth UI (open in Chrome/Edge on phone/laptop)
+├── index.html           # GitHub Pages landing page (redirects to config.html)
 ├── font3x5.py           # Compact 3×5 bitmap font for clock/overlay text
 ├── splash_data.py       # Auto-generated 64×64 RGB565 splash screen (8 KB bytearray)
-├── convert_splash.py    # PC-side script: converts a JPG to splash_data.py
+├── convert_splash.py    # PC-side script: converts spotify_logo.jpg to splash_data.py
+├── spotify_logo.jpg     # Source image for the splash screen
+├── qr_data.py           # Auto-generated 64×64 RGB565 QR code (8 KB bytearray)
+├── convert_qr.py        # PC-side script: converts config_qr.png to qr_data.py
+├── config_qr.png        # Source QR code image (points to GitHub Pages config URL)
 ├── test_display.py      # HUB75 diagnostic patterns (solid colors, gradients, text)
 ├── test_ble.py          # Standalone BLE connectivity test
-├── hub75_pin_mapping.md # Hardware wiring reference
-└── ble_config.json      # Repository memory / architecture notes
+├── test_qr.py           # Standalone QR code display test
+└── hub75_pin_mapping.md # Hardware wiring reference
 ```
 
 ---

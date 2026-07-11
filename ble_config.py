@@ -156,7 +156,7 @@ class BLEConfig:
                 
                 # If buffer is stale (>5s since last chunk), start fresh
                 if self._config_buffer and _bt.ticks_diff(now, self._config_buffer_ms) > 5000:
-                    print("[BLE] Stale config buffer, starting fresh")
+                    print(f"[BLE] Stale config buffer ({len(self._config_buffer)} chars), starting fresh")
                     self._config_buffer = ""
                 
                 self._config_buffer += chunk
@@ -173,7 +173,7 @@ class BLEConfig:
                     self._pending.append(("config", json_str))
                     print(f"[BLE] Config complete ({len(json_str)} chars): {json_str[:60]}...")
                 else:
-                    print(f"[BLE] Config chunk ({len(chunk)} chars, total {len(self._config_buffer)}), waiting for more...")
+                    print(f"[BLE] Config chunk ({len(chunk)} chars, buffer now {len(self._config_buffer)}), waiting for more...")
             elif attr_handle == self._save_handle:
                 self._pending.append(("save", None))
                 print("[BLE] Save queued")
