@@ -143,9 +143,10 @@ class HUB75Renderer:
             # Allow caller to do work (BLE polling, watchdog feeding) between steps
             if on_step:
                 on_step()
-            # If speed is 1, add a tiny delay for "cinematic" slow motion
-            if speed == 1:
-                time.sleep_ms(15)
+            # Explicit frame pacing so the slide is always visible.
+            # ~30 FPS between steps keeps the animation smooth regardless of
+            # how fast compositing runs or what else the caller does.
+            time.sleep_ms(33)
             
         # Finalize by saving the new state as the clean base
         self.save_clean_frame()

@@ -97,6 +97,14 @@ def main():
     print("Initializing RP2350 Spotify Matrix...")
     led.on() # Solid LED means starting up
     
+    # Hardware watchdog starts NOW — covers BLE init, Wi-Fi connect and the
+    # setup loop too, so a wedged CYW43 or hang anywhere in boot reboots the
+    # device instead of sitting at the splash forever.
+    # NOTE: RP2350 WDT max timeout is 8388ms — 8000 is the safe ceiling.
+    # Long blocking waits (BLE radio reset) feed it via callbacks.
+    wdt = machine.WDT(timeout=8000)
+    wdt.feed()
+    
     # Load persisted config from BLE saves (overrides config.py defaults)
     load_persisted_config()
     
@@ -149,8 +157,12 @@ def main():
                 "GAMMA": config.GAMMA,
                 "CONTRAST": config.CONTRAST,
             }
-            with open("/config.json", "w") as f:
+            # Atomic write: write to a temp file first, then rename over the
+            # original. A power cut mid-write can't corrupt the existing config.
+            import os
+            with open("/config.json.tmp", "w") as f:
                 json.dump(d, f)
+            os.rename("/config.json.tmp", "/config.json")
             print("[Config] Saved to /config.json")
         except Exception as e:
             print(f"[Config] Save failed: {e}")
@@ -169,7 +181,7 @@ def main():
         print("[BOOT] CYW43439 chip active")
         
         print("[BOOT] Starting BLE config service...")
-        ble_cfg = BLEConfig()
+        ble_cfg = BLEConfig(on_wait=wdt.feed)
         ble_cfg.set_config_json(build_config_json())
         
         def ble_config_handler(json_str):
@@ -237,7 +249,14 @@ def main():
     except ImportError:
         print("[BOOT] No qr_data.py found — QR fallback disabled")
     
+    # Wedged CYW43 detection: if wlan.connect() throws EPERM repeatedly, the
+    # chip is in a bad state (usually after a soft reboot) and only a hard
+    # reset recovers it. Reboot once — guarded by a marker file so we don't
+    # loop forever if the chip is genuinely broken.
+    _CYW43_REBOOT_FLAG = "/cyw43_rebooted"
+    
     while not setup_complete:
+        wdt.feed()  # Setup can legitimately take a while (BLE/WiFi/NTP) — keep WDT fed
         # Poll Wi-Fi / NTP at ~10Hz — fast enough to not add latency, slow enough to not spam
         now = time.ticks_ms()
         if time.ticks_diff(now, last_poll) < 100:
@@ -246,6 +265,33 @@ def main():
         last_poll = now
         _setup_attempt += 1
         
+        # Detect a wedged CYW43 chip: EPERM from wlan.connect() means the
+        # driver refused the call (chip not responding). After 5 consecutive
+        # EPERMs, hard-reset once — the flag file prevents a reboot loop.
+        if spotify_client._last_connect_error and "EPERM" in spotify_client._last_connect_error:
+            spotify_client._eperm_count += 1
+            spotify_client._last_connect_error = None
+            if spotify_client._eperm_count >= 5:
+                import os
+                already_rebooted = False
+                try:
+                    already_rebooted = _CYW43_REBOOT_FLAG in os.listdir("/")
+                except Exception:
+                    pass
+                if not already_rebooted:
+                    print("[CYW43] Chip wedged (EPERM x5) — hard rebooting ONCE to recover")
+                    try:
+                        with open(_CYW43_REBOOT_FLAG, "w") as f:
+                            f.write("1")
+                    except Exception:
+                        pass
+                    time.sleep_ms(100)
+                    machine.reset()
+                else:
+                    print("[CYW43] Chip wedged even after reboot — giving up on auto-reset (power-cycle needed)")
+                    spotify_client._eperm_count = 0
+        else:
+            spotify_client._eperm_count = 0        
         # Process BLE work even during setup — this is critical when the QR
         # code is showing and the user is sending new Wi-Fi credentials.
         if ble_cfg:
@@ -265,6 +311,15 @@ def main():
             ip = spotify_client.connect_wifi()
             if ip:
                 print(f"[SETUP] Wi-Fi connected: {ip}")
+                # Clear the CYW43 reboot flag — chip is healthy again, so a
+                # future wedge is allowed one more auto-recovery.
+                try:
+                    import os
+                    if _CYW43_REBOOT_FLAG in os.listdir("/"):
+                        os.remove(_CYW43_REBOOT_FLAG)
+                        print("[CYW43] Healthy — cleared reboot flag")
+                except Exception:
+                    pass
                 set_ble_status("ntp_syncing")
                 setup_state = "TIME"
             else:
@@ -281,7 +336,7 @@ def main():
         
         elif setup_state == "TIME":
             print("[SETUP] Syncing NTP time...")
-            ok = spotify_client.sync_time()
+            ok = spotify_client.sync_time(callback=wdt.feed)
             print(f"[SETUP] NTP sync {'succeeded' if ok else 'failed (continuing)'}")
             set_ble_status("running")
             setup_state = "COMPLETE"
@@ -292,15 +347,14 @@ def main():
     
     led.off() # LED off means "Running normally"
     print("Starting Main Loop...")
-    
-    # Hardware watchdog: auto-reboots if the main loop hangs for >8 seconds
-    # (e.g. stuck in network call, transition_slide, or MemoryError loop)
-    wdt = machine.WDT(timeout=8000)
-    wdt.feed()
+    # WDT was already started at the top of main() (60s) — no new one needed.
     
     _last_gc_ms = 0
     _last_heartbeat_ms = 0
     _loop_count = 0
+    # Wi-Fi drop detection: when connection is lost, wait 30s before forcing
+    # a reconnect cycle (avoids flapping on brief AP hiccups).
+    _wifi_down_since_ms = None
     
     print("[BOOT] === Main loop starting ===")
     
@@ -326,6 +380,23 @@ def main():
             # Process any deferred BLE work
             if ble_cfg:
                 ble_cfg.update()
+            
+            # Wi-Fi drop detection: if the connection has been down for >30s,
+            # reset the Wi-Fi state machine so connect_wifi() retries.
+            if spotify_client.wifi_connected():
+                _wifi_down_since_ms = None
+            else:
+                if _wifi_down_since_ms is None:
+                    _wifi_down_since_ms = now_ms
+                    print("[WiFi] Connection lost — monitoring (will reconnect after 30s)")
+                elif time.ticks_diff(now_ms, _wifi_down_since_ms) > 30000:
+                    print("[WiFi] Down for >30s — resetting Wi-Fi state machine")
+                    spotify_client.reset_wifi_state()
+                    _wifi_down_since_ms = None
+                    access_token = None  # Force token re-fetch on reconnect
+                # Drive the reconnect state machine (rate-limited internally to 250ms)
+                spotify_client.connect_wifi()
+            
             # If BLE config changed Wi-Fi credentials, reset and retry
             if _wifi_config_changed[0]:
                 _wifi_config_changed[0] = False
@@ -355,7 +426,7 @@ def main():
                 if access_token is None or time.ticks_diff(now_ms, last_token_refresh_ms) > 3000000:
                     print("[POLL] Refreshing access token...")
                     _t0 = time.ticks_ms()
-                    new_token = spotify_client.get_access_token()
+                    new_token = spotify_client.get_access_token(callback=wdt.feed)
                     _t1 = time.ticks_ms()
                     if new_token:
                         access_token = new_token
@@ -371,9 +442,9 @@ def main():
                     print("[POLL] No valid token, skipping track info fetch")
                     continue
                 
-                # Check track info
+                # Check track info (feed WDT via callback — fetch can take seconds)
                 _t0 = time.ticks_ms()
-                info = spotify_client.get_current_track_info(access_token)
+                info = spotify_client.get_current_track_info(access_token, callback=wdt.feed)
                 _t1 = time.ticks_ms()
                 print(f"[POLL] Track info fetch took {time.ticks_diff(_t1, _t0)}ms")
                 if info:
@@ -381,7 +452,7 @@ def main():
                     if new_url and new_url != current_art_url and not splash_showing:
                         print(f"[POLL] New artwork detected: {new_url}")
                         _t0 = time.ticks_ms()
-                        img_data = spotify_client.download_album_art(new_url)
+                        img_data = spotify_client.download_album_art(new_url, on_progress=wdt.feed)
                         _t1 = time.ticks_ms()
                         if img_data:
                             print(f"[POLL] Artwork downloaded ({len(img_data)}B, {time.ticks_diff(_t1, _t0)}ms)")
@@ -391,11 +462,12 @@ def main():
                             jd.decode(0, 0, jpegdec.JPEG_SCALE_FULL)
                             del img_data
                             gc.collect()
-                            # Feed watchdog + process BLE during the blocking transition
+                            # Feed watchdog during the blocking transition.
+                            # BLE updates are deferred to the main loop —
+                            # servicing BLE here can starve Wi-Fi on the
+                            # shared CYW43439 radio.
                             def _on_transition_step():
                                 wdt.feed()
-                                if ble_cfg:
-                                    ble_cfg.update()
                             print(f"[POLL] Starting slide transition (speed={config.TRANSITION_SPEED})...")
                             _t0 = time.ticks_ms()
                             renderer.transition_slide(speed=config.TRANSITION_SPEED, on_step=_on_transition_step) 

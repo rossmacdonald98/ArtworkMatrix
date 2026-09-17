@@ -23,7 +23,10 @@ _FLAG_WRITE  = bluetooth.FLAG_WRITE
 _FLAG_NOTIFY = bluetooth.FLAG_NOTIFY
 
 class BLEConfig:
-    def __init__(self):
+    def __init__(self, on_wait=None):
+        """on_wait: optional callback invoked during long blocking waits
+        (radio reset, activation retries) so the caller can feed a watchdog."""
+        self._on_wait = on_wait
         print("[BLE] Creating BLE instance...")
         self._ble = bluetooth.BLE()
         self._conn_handle = None
@@ -59,9 +62,13 @@ class BLEConfig:
             pass  # Ignore errors if it was never activated
         import time as _t
         _t.sleep_ms(500)
+        if self._on_wait: self._on_wait()
         
         print("[BLE] Waiting for CYW43 firmware to settle (2s)...")
-        _t.sleep_ms(2000)
+        # Sleep in 500ms slices, feeding the watchdog between slices
+        for _ in range(4):
+            _t.sleep_ms(500)
+            if self._on_wait: self._on_wait()
         
         # Retry loop — active(True) can occasionally fail on first attempt
         for _attempt in range(3):
@@ -74,6 +81,7 @@ class BLEConfig:
             except Exception as e:
                 print(f"[BLE] Activation attempt {_attempt + 1} failed: {e}")
             _t.sleep_ms(1000)
+            if self._on_wait: self._on_wait()
         else:
             raise RuntimeError("BLE radio failed to activate after 3 attempts")
         

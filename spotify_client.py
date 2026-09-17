@@ -11,6 +11,46 @@ _wifi_start_time = 0
 _last_wifi_poll = 0
 _wifi_index = 0  # Which network in WIFI_NETWORKS to try next
 
+# --- Refresh token persistence ---
+# Spotify may rotate refresh tokens; if we don't save the new one and the old
+# one gets revoked, the device is bricked until manual re-auth. Store the
+# latest token in /token.txt (overrides config.py at boot).
+_TOKEN_PATH = "/token.txt"
+
+def _load_persisted_refresh_token():
+    try:
+        with open(_TOKEN_PATH) as f:
+            tok = f.read().strip()
+        if tok:
+            config.REFRESH_TOKEN = tok
+            print("[Token] Loaded refresh token from /token.txt")
+    except OSError:
+        pass  # No persisted token yet — use config.py default
+    except Exception as e:
+        print(f"[Token] Failed loading persisted token: {e}")
+
+def _save_persisted_refresh_token(tok):
+    try:
+        with open(_TOKEN_PATH, "w") as f:
+            f.write(tok)
+        print("[Token] New refresh token persisted to /token.txt")
+    except Exception as e:
+        print(f"[Token] Failed persisting refresh token: {e}")
+
+_load_persisted_refresh_token()
+
+def wifi_connected():
+    """Cheap connectivity check for the main loop's drop-detection."""
+    try:
+        return network.WLAN(network.STA_IF).isconnected()
+    except Exception:
+        return False
+
+# Last error string from wlan.connect() — used by main.py to detect a wedged
+# CYW43 chip (EPERM on every attempt = chip needs a hard reset).
+_last_connect_error = None
+_eperm_count = 0  # Consecutive EPERM connect failures (wedge detector)
+
 def reset_wifi_state():
     """Force Wi-Fi to re-attempt connection with current config.WIFI_NETWORKS.
     Call this after BLE config changes the Wi-Fi credentials."""
@@ -116,12 +156,15 @@ def connect_wifi():
     # Not connected and not currently connecting — try the next network
     ssid, password = config.WIFI_NETWORKS[_wifi_index]
     print(f"Connecting to [{_wifi_index+1}/{len(config.WIFI_NETWORKS)}] {ssid}...")
+    global _last_connect_error
+    _last_connect_error = None
     try:
         wlan.connect(ssid, password)
         _wifi_connecting = True
         _wifi_start_time = now
     except Exception as e:
         print(f"Wi-Fi Connection Error: {e}")
+        _last_connect_error = str(e)
         _wifi_connecting = False
         _wifi_index = (_wifi_index + 1) % len(config.WIFI_NETWORKS)
             
@@ -261,6 +304,14 @@ def get_access_token(callback=None):
         token = data.get("access_token")
         if not token:
             print(f"Token Error Data: {data}")
+            return None
+        # Spotify rotates refresh tokens — persist any new one so a revoked
+        # old token doesn't brick the device.
+        new_refresh = data.get("refresh_token")
+        if new_refresh and new_refresh != config.REFRESH_TOKEN:
+            print("[Token] Refresh token rotated by Spotify — persisting new one")
+            config.REFRESH_TOKEN = new_refresh
+            _save_persisted_refresh_token(new_refresh)
         return token
     except Exception as e:
         print("Token refresh failed:", e)
@@ -424,6 +475,8 @@ def download_album_art(url, on_progress=None):
         
     resp = None
     try:
+        # Free heap before the download — the chunk list + join needs headroom
+        gc.collect()
         resp = requests.get(url_route, headers=headers, stream=True)
         if resp.status_code == 200:
             # Get total size if available for progress calculation
@@ -433,17 +486,19 @@ def download_album_art(url, on_progress=None):
                 return None
             downloaded = 0
             chunks = []
+            # Reusable read buffer — avoids a fresh 512B allocation per chunk
+            buf = bytearray(512)
             
             while True:
-                chunk = resp.raw.read(512)
+                chunk = resp.raw.readinto(buf)
                 if not chunk:
                     break
-                downloaded += len(chunk)
+                downloaded += chunk
                 if downloaded > MAX_ART_SIZE:
                     print(f"[Art] Exceeded {MAX_ART_SIZE} bytes during download — aborting")
                     del chunks
                     return None
-                chunks.append(chunk)
+                chunks.append(bytes(buf[:chunk]))
                 
                 # Call the animation callback if provided
                 if on_progress:
