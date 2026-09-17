@@ -5,7 +5,7 @@
 
 # Wi-Fi Credentials (list of (SSID, PASSWORD) tuples - cycles through on connection failure)
 WIFI_NETWORKS = [
-    ("BT-6KCT35", "bn69YGQLMbEaPT"),
+    ("Parkstone2", "Stone2park"),
     # Add more networks below, e.g.:
     # ("HomeWiFi", "password123"),
     # ("OfficeWiFi", "password456"),

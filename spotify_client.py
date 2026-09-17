@@ -229,20 +229,19 @@ def sync_time(callback=None):
 
 def get_access_token(callback=None):
     # Fetch a temporary access token using the refresh token
+    # NOTE: Must use the hostname (not cached IP) in the URL — HTTPS to a CDN
+    # IP without SNI causes HTTP 421 (Misdirected Request) from Fastly.
     host = "accounts.spotify.com"
-    _ensure_host_cached(host)  # Lazy one-time DNS — cached for all future calls
-    ip = _get_cached_ip(host)  # Use cached IP if available, fallback to domain string
-    url = f"https://{ip}/api/token"
-    
+    url = f"https://{host}/api/token"
+
     headers = {
         "Content-Type": "application/x-www-form-urlencoded",
-        "Host": host # MUST supply Host header when connecting directly via IP
     }
     payload = f"grant_type=refresh_token&refresh_token={config.REFRESH_TOKEN}&client_id={config.CLIENT_ID}&client_secret={config.CLIENT_SECRET}"
     resp = None
     try:
         if callback: callback()
-        print(f"POSTing to Spotify Token API ({ip})...")
+        print(f"POSTing to Spotify Token API ({host})...")
         resp = requests.post(url, data=payload, headers=headers)
         if callback: callback()
         print(f"Token Response Status: {resp.status_code}")
@@ -278,19 +277,18 @@ def get_access_token(callback=None):
 
 def get_current_track_info(access_token, callback=None):
     # Query Spotify 'currently-playing' endpoint
+    # NOTE: hostname in URL (not cached IP) so TLS sends correct SNI —
+    # IP-based URLs cause HTTP 421 on Spotify's CDN.
     host = "api.spotify.com"
-    _ensure_host_cached(host)  # Lazy one-time DNS — cached for all future calls
-    ip = _get_cached_ip(host)  # Use cached IP if available, fallback to domain string
-    url = f"https://{ip}/v1/me/player/currently-playing"
-    
+    url = f"https://{host}/v1/me/player/currently-playing"
+
     headers = {
         "Authorization": f"Bearer {access_token}",
-        "Host": host # MUST supply Host header when connecting directly via IP
     }
     resp = None
     try:
         if callback: callback()
-        print(f"Fetching currently playing info ({ip})...")
+        print(f"Fetching currently playing info ({host})...")
         # Use stream=True to read chunks and avoid memory overflow
         resp = requests.get(url, headers=headers, stream=True)
         if callback: callback()
@@ -412,20 +410,16 @@ def download_album_art(url, on_progress=None):
     # Maximum image size to accept — prevents MemoryError on the Pico's limited heap
     MAX_ART_SIZE = 60 * 1024  # 60 KB — plenty for a 64x64 display
     
-    # Lazy one-time DNS for the image CDN — cached for all future calls
+    # NOTE: hostname in URL (not cached IP) so TLS sends correct SNI —
+    # IP-based URLs cause HTTP 421 on Spotify's image CDN.
     host = "i.scdn.co"
-    _ensure_host_cached(host)
-    
-    # Check if url contains the image host and we have its IP cached
-    if host in _dns_cache and url.startswith("https://i.scdn.co/"):
-        ip = _get_cached_ip(host)
-        # Re-route request URL via cached IP address to bypass blocking DNS lookups
-        url_route = url.replace("https://i.scdn.co/", f"https://{ip}/")
-        headers = {"Host": host}
-        print(f"Downloading artwork to RAM ({ip}): {url}")
-    else:
-        ip = url_route = url
+    if url.startswith("https://i.scdn.co/"):
         headers = {}
+        url_route = url
+        print(f"Downloading artwork to RAM: {url}")
+    else:
+        headers = {}
+        url_route = url
         print(f"Downloading artwork to RAM: {url}")
         
     resp = None
