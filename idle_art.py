@@ -1,6 +1,7 @@
 """Palette-driven abstract gradient artwork for the inactive display."""
 
 import math
+import micropython
 
 _WIDTH = 64
 _HEIGHT = 64
@@ -45,8 +46,54 @@ for _palette in _PALETTES:
     _PALETTE_RAMPS.append(_ramps)
 
 _ACTIVE_RAMPS = (bytearray(256), bytearray(256), bytearray(256))
+_PIXEL_RAMPS = bytearray(768)
 _PALETTE_BLEND_PHASE = -1
 _PALETTE_BLEND_INDEX = -1
+
+@micropython.viper
+def _render_pixels(frame, wave, ramps, params: int):
+    """Render 64x64 big-endian RGB565 pixels using native integer arithmetic."""
+    pixels = ptr8(frame)
+    waves = ptr8(wave)
+    colors = ptr8(ramps)
+
+    phase_x = params & 255
+    # Keep nine bits: wave_diag uses phase_y // 2 before wrapping at 256.
+    phase_y = (params >> 8) & 511
+    frequency = (params >> 17) & 7
+    glow_r = int(colors[192])
+    glow_g = int(colors[448])
+    glow_b = int(colors[704])
+    offset = 0
+
+    for y in range(64):
+        wave_y = (y * frequency * 2 - phase_y) & 255
+        for x in range(64):
+            wave_x = (x * frequency * 2 + phase_x) & 255
+            wave_diag = (x * frequency + y * frequency + phase_y // 2 + 53) & 255
+            position = (int(waves[wave_x]) + int(waves[wave_y]) + int(waves[wave_diag])) // 3
+
+            glow = int(waves[(x * 2 - y + phase_y) & 255]) - 220
+            if glow < 0:
+                glow = -glow
+            glow = 255 - glow * 4
+            if glow < 0:
+                glow = 0
+
+            red = int(colors[position]) + (glow * glow_r // 255) // 3
+            green = int(colors[256 + position]) + (glow * glow_g // 255) // 3
+            blue = int(colors[512 + position]) + (glow * glow_b // 255) // 3
+            if red > 255:
+                red = 255
+            if green > 255:
+                green = 255
+            if blue > 255:
+                blue = 255
+
+            pixel = ((red >> 3) << 11) | ((green >> 2) << 5) | (blue >> 3)
+            pixels[offset] = pixel >> 8
+            pixels[offset + 1] = pixel & 255
+            offset += 2
 
 def render_gradient(frame, phase, palette_index=0, speed=1, scale=1, palette_phase=None):
     """Render shifting abstract gradient forms into a writable RGB565 frame.
@@ -87,35 +134,15 @@ def render_gradient(frame, phase, palette_index=0, speed=1, scale=1, palette_pha
             _PALETTE_BLEND_PHASE = blend_phase
     motion = max(1, min(10, int(speed)))
     shape_scale = max(1, min(5, int(scale)))
-    # Cached small tables keep the per-pixel loop integer-only.
     phase_x = (int(phase) & 255) * motion // 2
     phase_y = (int(phase) & 255) * motion * 5 // 14
-    frequency = shape_scale
-    offset = 0
-
-    for y in range(_HEIGHT):
-        wave_y = (y * frequency * 2 - phase_y) & 255
-        for x in range(_WIDTH):
-            # Blended sine fields create layered, organic flowing color forms.
-            wave_x = (x * frequency * 2 + phase_x) & 255
-            wave_diag = (x * frequency + y * frequency + phase_y // 2 + 53) & 255
-            field = (_WAVE[wave_x] + _WAVE[wave_y] + _WAVE[wave_diag]) // 3
-            position = field
-            red = _ACTIVE_RAMPS[0][position]
-            green = _ACTIVE_RAMPS[1][position]
-            blue = _ACTIVE_RAMPS[2][position]
-
-            # Soft secondary glow adds depth without sharp boundaries.
-            glow_wave = _WAVE[(x * 2 - y + phase_y) & 255]
-            glow = max(0, 255 - abs(glow_wave - 220) * 4)
-            red = min(255, red + glow * _ACTIVE_RAMPS[0][192] // 255 // 3)
-            green = min(255, green + glow * _ACTIVE_RAMPS[1][192] // 255 // 3)
-            blue = min(255, blue + glow * _ACTIVE_RAMPS[2][192] // 255 // 3)
-
-            pixel = ((red >> 3) << 11) | ((green >> 2) << 5) | (blue >> 3)
-            frame[offset] = pixel >> 8
-            frame[offset + 1] = pixel & 255
-            offset += 2
+    # Viper native emitters accept at most four arguments. Pack the integer
+    # parameters and combine the RGB lookup tables in one reusable buffer.
+    _PIXEL_RAMPS[0:256] = _ACTIVE_RAMPS[0]
+    _PIXEL_RAMPS[256:512] = _ACTIVE_RAMPS[1]
+    _PIXEL_RAMPS[512:768] = _ACTIVE_RAMPS[2]
+    params = (phase_x & 255) | ((phase_y & 511) << 8) | (shape_scale << 17)
+    _render_pixels(frame, _WAVE, _PIXEL_RAMPS, params)
 
 
 def palette_count():
