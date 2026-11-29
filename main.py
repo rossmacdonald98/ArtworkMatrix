@@ -18,7 +18,7 @@ def draw_idle_art(renderer, phase, palette_phase):
     render_gradient(
         memoryview(renderer.graphics), phase,
         config.IDLE_ART_PALETTE, config.IDLE_ART_SPEED, config.IDLE_ART_SCALE,
-        palette_phase
+        palette_phase, config.IDLE_ART_MODE
     )
 
 def draw_splash(renderer):
@@ -50,6 +50,8 @@ def load_persisted_config():
                 config.GAMMA = float(d["GAMMA"])
             if "CONTRAST" in d:
                 config.CONTRAST = float(d["CONTRAST"])
+            if "IDLE_ART_MODE" in d:
+                config.IDLE_ART_MODE = max(0, min(1, int(d["IDLE_ART_MODE"])))
             if "IDLE_ART_PALETTE" in d:
                 config.IDLE_ART_PALETTE = max(0, min(4, int(d["IDLE_ART_PALETTE"])))
             if "IDLE_ART_SPEED" in d:
@@ -75,6 +77,7 @@ def build_config_json():
         "TIME_ZONE_OFFSET": config.TIME_ZONE_OFFSET,
         "GAMMA": config.GAMMA,
         "CONTRAST": config.CONTRAST,
+        "IDLE_ART_MODE": config.IDLE_ART_MODE,
         "IDLE_ART_PALETTE": config.IDLE_ART_PALETTE,
         "IDLE_ART_SPEED": config.IDLE_ART_SPEED,
         "IDLE_ART_SCALE": config.IDLE_ART_SCALE,
@@ -102,6 +105,8 @@ def apply_config_json(json_str):
             config.GAMMA = float(d["GAMMA"])
         if "CONTRAST" in d:
             config.CONTRAST = float(d["CONTRAST"])
+        if "IDLE_ART_MODE" in d:
+            config.IDLE_ART_MODE = max(0, min(1, int(d["IDLE_ART_MODE"])))
         if "IDLE_ART_PALETTE" in d:
             config.IDLE_ART_PALETTE = max(0, min(4, int(d["IDLE_ART_PALETTE"])))
         if "IDLE_ART_SPEED" in d:
@@ -185,6 +190,7 @@ def main():
                 "TIME_ZONE_OFFSET": config.TIME_ZONE_OFFSET,
                 "GAMMA": config.GAMMA,
                 "CONTRAST": config.CONTRAST,
+                "IDLE_ART_MODE": config.IDLE_ART_MODE,
                 "IDLE_ART_PALETTE": config.IDLE_ART_PALETTE,
                 "IDLE_ART_SPEED": config.IDLE_ART_SPEED,
                 "IDLE_ART_SCALE": config.IDLE_ART_SCALE,
@@ -217,7 +223,7 @@ def main():
         ble_cfg.set_config_json(build_config_json())
         
         def ble_config_handler(json_str):
-            old_wifi_networks = config.WIFI_NETWORKS
+            old_wifi_networks = [tuple(network) for network in config.WIFI_NETWORKS]
             if apply_config_json(json_str):
                 ble_cfg.set_config_json(build_config_json())
                 _idle_ref[0] = config.IDLE_TIMEOUT_MINUTES * 60 * 1000
@@ -228,7 +234,7 @@ def main():
                 renderer.rebuild_gamma_luts()
                 # Only reconnect if credentials changed; visual adjustments
                 # should not interrupt Spotify polling or setup.
-                if config.WIFI_NETWORKS != old_wifi_networks:
+                if [tuple(network) for network in config.WIFI_NETWORKS] != old_wifi_networks:
                     _wifi_config_changed[0] = True
                 # Debounced save: flag for main loop
                 _pending_save[0] = True
@@ -606,9 +612,9 @@ def main():
             if (not first_artwork_displayed and idle_art_showing
                     and not _qr_shown and time.ticks_diff(now_ms, last_idle_frame_ms) >= 100):
                 if time.ticks_diff(now_ms, last_idle_phase_ms) >= 1000:
-                    idle_palette_phase = (idle_palette_phase + 1) & 255
+                    idle_palette_phase = (idle_palette_phase + 1) & 1023
                     last_idle_phase_ms = now_ms
-                idle_phase = (idle_phase + max(1, config.IDLE_ART_SPEED)) & 255
+                idle_phase = (idle_phase + max(1, config.IDLE_ART_SPEED)) & 0xfffff
                 draw_idle_art(renderer, idle_phase, idle_palette_phase)
                 renderer.save_clean_frame()
                 last_idle_frame_ms = now_ms

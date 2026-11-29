@@ -135,6 +135,12 @@
         <label><span class="label-text">Idle Timeout (min)</span>
             <input type="number" id="idleTimeout" min="0" max="120" onchange="markDirty()">
         </label>
+        <label><span class="label-text">Idle Art Mode</span>
+            <select id="idleMode" onchange="markDirty()">
+                <option value="0">Abstract gradient</option>
+                <option value="1">Lava lamp</option>
+            </select>
+        </label>
         <label><span class="label-text">Idle Art Colors</span>
             <select id="idlePalette" onchange="markDirty()">
                 <option value="4">Slowly cycle palettes</option>
@@ -272,6 +278,7 @@
             document.getElementById('brightness').value = cfg.BRIGHTNESS ?? 0.5;
             document.getElementById('transitionSpeed').value = cfg.TRANSITION_SPEED ?? 1;
             document.getElementById('idleTimeout').value = cfg.IDLE_TIMEOUT_MINUTES ?? 15;
+            document.getElementById('idleMode').value = cfg.IDLE_ART_MODE ?? 0;
             document.getElementById('idlePalette').value = cfg.IDLE_ART_PALETTE ?? 4;
             document.getElementById('idleSpeed').value = cfg.IDLE_ART_SPEED ?? 1;
             document.getElementById('idleScale').value = cfg.IDLE_ART_SCALE ?? 2;
@@ -301,6 +308,7 @@
                 BRIGHTNESS: parseFloat(document.getElementById('brightness').value),
                 TRANSITION_SPEED: parseInt(document.getElementById('transitionSpeed').value),
                 IDLE_TIMEOUT_MINUTES: parseInt(document.getElementById('idleTimeout').value),
+                IDLE_ART_MODE: parseInt(document.getElementById('idleMode').value),
                 IDLE_ART_PALETTE: parseInt(document.getElementById('idlePalette').value),
                 IDLE_ART_SPEED: parseInt(document.getElementById('idleSpeed').value),
                 IDLE_ART_SCALE: parseInt(document.getElementById('idleScale').value),
