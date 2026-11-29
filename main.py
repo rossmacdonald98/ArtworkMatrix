@@ -39,7 +39,7 @@ def load_persisted_config():
             if "IDLE_TIMEOUT_MINUTES" in d:
                 config.IDLE_TIMEOUT_MINUTES = int(d["IDLE_TIMEOUT_MINUTES"])
             if "SPOTIFY_POLL_INTERVAL" in d:
-                config.SPOTIFY_POLL_INTERVAL = max(4, min(300, int(d["SPOTIFY_POLL_INTERVAL"])))
+                config.SPOTIFY_POLL_INTERVAL = max(10, min(300, int(d["SPOTIFY_POLL_INTERVAL"])))
             if "SHOW_PROGRESS" in d:
                 config.SHOW_PROGRESS = bool(d["SHOW_PROGRESS"])
             if "SHOW_CLOCK" in d:
@@ -61,7 +61,7 @@ def load_persisted_config():
             if "IDLE_ART_SCALE" in d:
                 config.IDLE_ART_SCALE = max(1, min(5, int(d["IDLE_ART_SCALE"])))
             if "IDLE_ART_DENSITY" in d:
-                config.IDLE_ART_DENSITY = max(1, min(6, int(d["IDLE_ART_DENSITY"])))
+                config.IDLE_ART_DENSITY = max(1, min(10, int(d["IDLE_ART_DENSITY"])))
             print("[Config] Loaded persisted config from /config.json")
             return True
     except Exception as e:
@@ -100,7 +100,7 @@ def apply_config_json(json_str):
         if "IDLE_TIMEOUT_MINUTES" in d:
             config.IDLE_TIMEOUT_MINUTES = int(d["IDLE_TIMEOUT_MINUTES"])
         if "SPOTIFY_POLL_INTERVAL" in d:
-            config.SPOTIFY_POLL_INTERVAL = max(4, min(300, int(d["SPOTIFY_POLL_INTERVAL"])))
+            config.SPOTIFY_POLL_INTERVAL = max(10, min(300, int(d["SPOTIFY_POLL_INTERVAL"])))
         if "SHOW_PROGRESS" in d:
             config.SHOW_PROGRESS = bool(d["SHOW_PROGRESS"])
         if "SHOW_CLOCK" in d:
@@ -122,7 +122,7 @@ def apply_config_json(json_str):
         if "IDLE_ART_SCALE" in d:
             config.IDLE_ART_SCALE = max(1, min(5, int(d["IDLE_ART_SCALE"])))
         if "IDLE_ART_DENSITY" in d:
-            config.IDLE_ART_DENSITY = max(1, min(6, int(d["IDLE_ART_DENSITY"])))
+            config.IDLE_ART_DENSITY = max(1, min(10, int(d["IDLE_ART_DENSITY"])))
         print("[Config] Applied live config from BLE")
         return True
     except Exception as e:

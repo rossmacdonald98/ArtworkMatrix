@@ -214,7 +214,7 @@ at the bottom). Each iteration:
 3. **Process BLE** — `ble_cfg.update()` drains the deferred work queue
 4. **Debounced save** — if `_pending_save` is flagged and >3s since last save, write `config.json`
 
-### Every `SPOTIFY_POLL_INTERVAL` seconds (default 4s):
+### Every `SPOTIFY_POLL_INTERVAL` seconds (default 10s; configurable 10–300s):
 1. **Network diagnostics** — print status every 60s
 2. **NTP re-sync** — attempt hourly if clock is wrong (year < 2024)
 3. **Token refresh** — if `access_token` is None or >50 minutes old:
@@ -374,13 +374,13 @@ uses the Web Bluetooth API (Chrome/Edge) to connect and read/write configuration
 | `CLIENT_ID` | str | — | Spotify app client ID |
 | `CLIENT_SECRET` | str | — | Spotify app client secret |
 | `REFRESH_TOKEN` | str | — | Spotify OAuth refresh token |
-| `SPOTIFY_POLL_INTERVAL` | int | 4 | Seconds between Spotify API polls (4–300, configurable via BLE) |
+| `SPOTIFY_POLL_INTERVAL` | int | 10 | Seconds between Spotify API polls (10–300, configurable via BLE) |
 | `IDLE_TIMEOUT_MINUTES` | int | 15 | Minutes of no playback before idle artwork (0 = disabled) |
 | `IDLE_ART_MODE` | int | 0 | Idle artwork: 0 = abstract gradient, 1 = lava lamp |
 | `IDLE_ART_PALETTE` | int | 4 | 0=indigo/peach, 1=ocean/aqua, 2=plum/amber, 3=forest/gold, 4=slow cycle |
 | `IDLE_ART_SPEED` | int | 2 | Idle art movement speed, 1 (gentle)–10 (fast); rendering capped at 10 FPS |
 | `IDLE_ART_SCALE` | int | 2 | Abstract form size, 1 (large)–5 (small) |
-| `IDLE_ART_DENSITY` | int | 6 | Maximum active lava blobs, 1–6; lowering waits for existing blobs to exit |
+| `IDLE_ART_DENSITY` | int | 6 | Maximum active lava blobs, 1–10; lowering waits for existing blobs to exit |
 | `MATRIX_WIDTH` | int | 64 | Matrix width in pixels |
 | `MATRIX_HEIGHT` | int | 64 | Matrix height in pixels |
 | `BRIGHTNESS` | float | 0.5 | LED brightness 0.0–1.0 |
