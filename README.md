@@ -62,7 +62,7 @@ reference table.
 
 - **MicroPython**: Pimoroni's RP2350 build (includes `picographics` and `jpegdec`)
 - **Python packages**: `urequests`, `ntptime` (built into the firmware)
-- **PC-side** (for splash conversion only): Python 3 + Pillow (`pip install Pillow`)
+- **PC-side** (for optional legacy splash conversion only): Python 3 + Pillow (`pip install Pillow`)
 
 ---
 
@@ -78,9 +78,10 @@ ArtworkMatrix/
 ├── config.html          # Web Bluetooth UI (open in Chrome/Edge on phone/laptop)
 ├── index.html           # GitHub Pages landing page (redirects to config.html)
 ├── font3x5.py           # Compact 3×5 bitmap font for clock/overlay text
-├── splash_data.py       # Auto-generated 64×64 RGB565 splash screen (8 KB bytearray)
+├── idle_art.py          # Palette-driven animated RGB565 gradient idle artwork
+├── splash_data.py       # Generated Spotify logo boot splash (64×64 RGB565)
 ├── convert_splash.py    # PC-side script: converts spotify_logo.jpg to splash_data.py
-├── spotify_logo.jpg     # Source image for the splash screen
+├── spotify_logo.jpg     # Source image for the boot splash
 ├── qr_data.py           # Auto-generated 64×64 RGB565 QR code (8 KB bytearray)
 ├── convert_qr.py        # PC-side script: converts config_qr.png to qr_data.py
 ├── config_qr.png        # Source QR code image (points to GitHub Pages config URL)
@@ -179,9 +180,9 @@ main() starts
   ├─ 2. HUB75Renderer() — starts Core 1 display thread immediately
   │     └─ Core 1 enters viper BCM loop (display is now live)
   │
-  ├─ 3. draw_splash() — blit hardcoded splash into canvas
-  │     └─ update_display() + save_clean_frame()
-  │     └─ Splash is now visible on the matrix
+   ├─ 3. draw_splash() — display the Spotify logo during boot/setup
+   │     └─ update_display() + save_clean_frame()
+   │     └─ Logo stays until artwork arrives or idle timeout expires
   │
   ├─ 4. BLEConfig() — start GATT server + advertising
   │     └─ "PicoSpotify" appears in BLE scans
@@ -190,9 +191,9 @@ main() starts
   │     ├─ State "WIFI":  connect_wifi() cycles through WIFI_NETWORKS
   │     ├─ State "TIME":  sync_time() via raw UDP NTP
   │     └─ State "COMPLETE": exit setup loop
-  │     └─ No display updates during setup (splash stays on screen)
+   │     └─ Logo stays static during setup; QR code stays static when shown
   │
-  ├─ 6. machine.WDT(timeout=8000) — start hardware watchdog
+   ├─ 6. machine.WDT(timeout=8000) — watchdog is already active during setup
   │
   └─ 7. Main Loop (infinite):
         └─ See "Main Loop" below
@@ -235,9 +236,11 @@ at the bottom). Each iteration:
 5. `time.sleep_ms(1)` — brief yield
 
 ### Idle timeout:
-If playback stops for `IDLE_TIMEOUT_MINUTES` (default 15), the splash screen
-is restored. When playback resumes, the next poll triggers a fresh artwork
-download and slide transition.
+The Spotify logo stays visible through boot and Wi-Fi/NTP setup. If no playback
+has been observed for `IDLE_TIMEOUT_MINUTES` (default 15), or playback stops
+for that long, animated abstract gradient artwork replaces the logo or album
+art. When playback resumes, the next poll triggers a fresh artwork download
+and slide transition.
 
 ### Error handling:
 Any exception in the main loop is caught, logged, and the loop continues after
@@ -367,7 +370,10 @@ uses the Web Bluetooth API (Chrome/Edge) to connect and read/write configuration
 | `CLIENT_SECRET` | str | — | Spotify app client secret |
 | `REFRESH_TOKEN` | str | — | Spotify OAuth refresh token |
 | `SPOTIFY_POLL_INTERVAL` | int | 4 | Seconds between Spotify API polls |
-| `IDLE_TIMEOUT_MINUTES` | int | 15 | Minutes of no playback before splash (0 = disabled) |
+| `IDLE_TIMEOUT_MINUTES` | int | 15 | Minutes of no playback before idle artwork (0 = disabled) |
+| `IDLE_ART_PALETTE` | int | 4 | 0=indigo/peach, 1=ocean/aqua, 2=plum/amber, 3=forest/gold, 4=slow cycle |
+| `IDLE_ART_SPEED` | int | 1 | Idle art movement speed, 1 (gentle)–5 |
+| `IDLE_ART_SCALE` | int | 2 | Abstract form size, 1 (large)–5 (small) |
 | `MATRIX_WIDTH` | int | 64 | Matrix width in pixels |
 | `MATRIX_HEIGHT` | int | 64 | Matrix height in pixels |
 | `BRIGHTNESS` | float | 0.5 | LED brightness 0.0–1.0 |
@@ -387,8 +393,8 @@ uses the Web Bluetooth API (Chrome/Edge) to connect and read/write configuration
 ### /config.json (runtime, created by BLE saves)
 Contains a subset of the above: `WIFI_NETWORKS`, `BRIGHTNESS`,
 `TRANSITION_SPEED`, `IDLE_TIMEOUT_MINUTES`, `SHOW_PROGRESS`, `SHOW_CLOCK`,
-`TIME_ZONE_OFFSET`, `GAMMA`, `CONTRAST`. Loaded at boot, overrides `config.py`
-defaults.
+`TIME_ZONE_OFFSET`, `GAMMA`, `CONTRAST`, `IDLE_ART_PALETTE`, `IDLE_ART_SPEED`,
+`IDLE_ART_SCALE`. Loaded at boot, overrides `config.py` defaults.
 
 ---
 
@@ -402,7 +408,7 @@ Use the Pimoroni RP2350 MicroPython firmware (includes `picographics` and
 Copy all `.py` files to the Pico's filesystem (via Thonny, `mpremote`, or
 `rshell`). The essential files are:
 - `main.py`, `matrix_ui.py`, `spotify_client.py`, `config.py`
-- `ble_config.py`, `font3x5.py`, `splash_data.py`
+- `ble_config.py`, `font3x5.py`, `idle_art.py`, `splash_data.py`
 
 ### 3. Configure Spotify Credentials
 Edit `config.py` and set:
@@ -421,14 +427,15 @@ WIFI_NETWORKS = [
 Wi-Fi can also be configured later via BLE without re-flashing.
 
 ### 5. Run
-The app starts automatically on boot (via `main.py`). The splash screen
-appears immediately, then Wi-Fi connects, NTP syncs, and the first artwork
-slides in when Spotify playback is detected.
+The app starts automatically on boot (via `main.py`). The Spotify logo appears
+immediately while Wi-Fi connects and NTP syncs. Gradient idle art appears only
+after the configured no-playback timeout; track artwork slides in on playback.
 
 ### 6. Wireless Configuration
 Open `config.html` in Chrome or Edge (on a phone or laptop with Bluetooth),
-click "Connect via Bluetooth", and select "PicoSpotify". Edit settings and
-click "Send to Pico". Changes apply live and persist to flash automatically.
+click "Connect via Bluetooth", and select "PicoSpotify". Edit settings,
+including idle-art palette, movement, and shape scale, then click "Send to Pico".
+Changes apply live and persist to flash automatically.
 
 ### Regenerating the Splash Screen
 1. Install Pillow: `pip install Pillow`

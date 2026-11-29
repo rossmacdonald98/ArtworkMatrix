@@ -18,7 +18,10 @@ CLIENT_SECRET = "081ae69bdf4f423480ce73ed0e1a5710"
 # Follow Spotify Auth Flow to get a persistent Refresh Token
 REFRESH_TOKEN = "AQAxPDQwFS4Xt6jWnEkIRtzbGrzakSPCXJHCgP-Ip0TQKUlNk4TuodOUqMiq2GUk10UsTY9fZnDb07vNMg6wVua0SNpd40TvC5X1WFqilqk3n552VPHQifKSy6sEQxqLC-M"
 SPOTIFY_POLL_INTERVAL = 4 # Poll every 4s. Progress bar is locally interpolated smoothly in main.py anyway!
-IDLE_TIMEOUT_MINUTES = 15 # Return to splash screen after this many minutes of no playback
+IDLE_TIMEOUT_MINUTES = 15 # Show animated idle artwork after this many minutes without playback
+IDLE_ART_PALETTE = 4      # 0-3 curated palettes, 4 slowly cycles through all palettes
+IDLE_ART_SPEED = 1        # 1 (gentle) to 5 (faster movement)
+IDLE_ART_SCALE = 2        # 1 (large flowing forms) to 5 (smaller forms)
 
 # Display Configuration (64x64 HUB75)
 MATRIX_WIDTH = 64

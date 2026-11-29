@@ -69,7 +69,7 @@
         }
         label:last-child { border-bottom: none; }
         .label-text { color: #aaa; }
-        input[type="text"], input[type="password"], input[type="number"] {
+        input[type="text"], input[type="password"], input[type="number"], select {
             background: #252525;
             border: 1px solid #333;
             color: #eee;
@@ -80,6 +80,7 @@
         }
         input[type="number"] { width: 30%; text-align: center; }
         input[type="range"] { width: 35%; accent-color: #1DB954; }
+        select { width: 55%; }
         .slider-value { display: inline-block; width: 36px; text-align: right; font-size: 0.8em; color: #1DB954; font-weight: 600; }
         input[type="checkbox"] { accent-color: #1DB954; transform: scale(1.2); }
         .wifi-item {
@@ -134,6 +135,21 @@
         <label><span class="label-text">Idle Timeout (min)</span>
             <input type="number" id="idleTimeout" min="0" max="120" onchange="markDirty()">
         </label>
+        <label><span class="label-text">Idle Art Colors</span>
+            <select id="idlePalette" onchange="markDirty()">
+                <option value="4">Slowly cycle palettes</option>
+                <option value="0">Indigo / blue / peach</option>
+                <option value="1">Ocean / aqua / green</option>
+                <option value="2">Plum / rose / amber</option>
+                <option value="3">Forest / jade / gold</option>
+            </select>
+        </label>
+        <label><span class="label-text">Idle Art Motion</span>
+            <div><input type="range" id="idleSpeed" min="1" max="5" step="1" oninput="updateSlider('idleSpeed', 0)" onchange="markDirty()"><span class="slider-value" id="idleSpeedVal">1</span></div>
+        </label>
+        <label><span class="label-text">Abstract Shape Size</span>
+            <div><input type="range" id="idleScale" min="1" max="5" step="1" oninput="updateSlider('idleScale', 0)" onchange="markDirty()"><span class="slider-value" id="idleScaleVal">2</span></div>
+        </label>
         <label><span class="label-text">Show Progress Bar</span>
             <input type="checkbox" id="showProgress" onchange="markDirty()">
         </label>
@@ -170,12 +186,12 @@
         let dirty = false;
         let statusPollTimer = null;
 
-        function updateSlider(id) {
+        function updateSlider(id, decimals = 2) {
             const s = document.getElementById(id);
             const v = document.getElementById(id + 'Val');
             if (!s || !v) return;
             const val = parseFloat(s.value);
-            v.textContent = val.toFixed(2);
+            v.textContent = val.toFixed(decimals);
         }
 
         function setStatus(msg, cls) {
@@ -256,6 +272,9 @@
             document.getElementById('brightness').value = cfg.BRIGHTNESS ?? 0.5;
             document.getElementById('transitionSpeed').value = cfg.TRANSITION_SPEED ?? 1;
             document.getElementById('idleTimeout').value = cfg.IDLE_TIMEOUT_MINUTES ?? 15;
+            document.getElementById('idlePalette').value = cfg.IDLE_ART_PALETTE ?? 4;
+            document.getElementById('idleSpeed').value = cfg.IDLE_ART_SPEED ?? 1;
+            document.getElementById('idleScale').value = cfg.IDLE_ART_SCALE ?? 2;
             document.getElementById('showProgress').checked = cfg.SHOW_PROGRESS ?? true;
             document.getElementById('showClock').checked = cfg.SHOW_CLOCK ?? false;
             document.getElementById('timeZone').value = cfg.TIME_ZONE_OFFSET ?? 0;
@@ -265,6 +284,8 @@
             updateSlider('brightness');
             updateSlider('gamma');
             updateSlider('contrast');
+            updateSlider('idleSpeed', 0);
+            updateSlider('idleScale', 0);
         }
 
         function collectConfig() {
@@ -280,6 +301,9 @@
                 BRIGHTNESS: parseFloat(document.getElementById('brightness').value),
                 TRANSITION_SPEED: parseInt(document.getElementById('transitionSpeed').value),
                 IDLE_TIMEOUT_MINUTES: parseInt(document.getElementById('idleTimeout').value),
+                IDLE_ART_PALETTE: parseInt(document.getElementById('idlePalette').value),
+                IDLE_ART_SPEED: parseInt(document.getElementById('idleSpeed').value),
+                IDLE_ART_SCALE: parseInt(document.getElementById('idleScale').value),
                 SHOW_PROGRESS: document.getElementById('showProgress').checked,
                 SHOW_CLOCK: document.getElementById('showClock').checked,
                 TIME_ZONE_OFFSET: parseInt(document.getElementById('timeZone').value),

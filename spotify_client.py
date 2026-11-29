@@ -347,7 +347,14 @@ def get_current_track_info(access_token, callback=None):
         
         if resp.status_code == 204: # No content (nothing playing)
             print("Nothing currently playing.")
-            return None
+            # A 204 is a definitive playback state, not a transport/API error.
+            # Let main.py clear stale `is_playing` so its idle timeout can run.
+            return {
+                "url": None,
+                "progress_ms": 0,
+                "duration_ms": 0,
+                "is_playing": False,
+            }
             
         if resp.status_code != 200:
             print(f"Error fetching track info: {resp.status_code}")

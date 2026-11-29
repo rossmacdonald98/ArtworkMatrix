@@ -8,15 +8,21 @@ import machine
 import jpegdec
 import json
 from splash_data import SPLASH_DATA
+from idle_art import render_gradient
 
 # Onboard LED for status
 led = machine.Pin("LED", machine.Pin.OUT)
 
+def draw_idle_art(renderer, phase):
+    """Render one animated gradient frame directly into the framebuffer."""
+    render_gradient(
+        memoryview(renderer.graphics), phase,
+        config.IDLE_ART_PALETTE, config.IDLE_ART_SPEED, config.IDLE_ART_SCALE
+    )
+
 def draw_splash(renderer):
-    """Blit the hardcoded 64x64 RGB565 splash image directly into the framebuffer.
-    Zero GC allocations, instant copy."""
-    mv = memoryview(renderer.graphics)
-    mv[:8192] = SPLASH_DATA
+    """Blit the Spotify logo splash into the framebuffer."""
+    memoryview(renderer.graphics)[:8192] = SPLASH_DATA
 
 def load_persisted_config():
     """Load /config.json if it exists and override config module values."""
@@ -43,6 +49,12 @@ def load_persisted_config():
                 config.GAMMA = float(d["GAMMA"])
             if "CONTRAST" in d:
                 config.CONTRAST = float(d["CONTRAST"])
+            if "IDLE_ART_PALETTE" in d:
+                config.IDLE_ART_PALETTE = max(0, min(4, int(d["IDLE_ART_PALETTE"])))
+            if "IDLE_ART_SPEED" in d:
+                config.IDLE_ART_SPEED = max(1, min(5, int(d["IDLE_ART_SPEED"])))
+            if "IDLE_ART_SCALE" in d:
+                config.IDLE_ART_SCALE = max(1, min(5, int(d["IDLE_ART_SCALE"])))
             print("[Config] Loaded persisted config from /config.json")
             return True
     except Exception as e:
@@ -62,6 +74,9 @@ def build_config_json():
         "TIME_ZONE_OFFSET": config.TIME_ZONE_OFFSET,
         "GAMMA": config.GAMMA,
         "CONTRAST": config.CONTRAST,
+        "IDLE_ART_PALETTE": config.IDLE_ART_PALETTE,
+        "IDLE_ART_SPEED": config.IDLE_ART_SPEED,
+        "IDLE_ART_SCALE": config.IDLE_ART_SCALE,
     })
 
 def apply_config_json(json_str):
@@ -86,6 +101,12 @@ def apply_config_json(json_str):
             config.GAMMA = float(d["GAMMA"])
         if "CONTRAST" in d:
             config.CONTRAST = float(d["CONTRAST"])
+        if "IDLE_ART_PALETTE" in d:
+            config.IDLE_ART_PALETTE = max(0, min(4, int(d["IDLE_ART_PALETTE"])))
+        if "IDLE_ART_SPEED" in d:
+            config.IDLE_ART_SPEED = max(1, min(5, int(d["IDLE_ART_SPEED"])))
+        if "IDLE_ART_SCALE" in d:
+            config.IDLE_ART_SCALE = max(1, min(5, int(d["IDLE_ART_SCALE"])))
         print("[Config] Applied live config from BLE")
         return True
     except Exception as e:
@@ -99,7 +120,7 @@ def main():
     
     # Hardware watchdog starts NOW — covers BLE init, Wi-Fi connect and the
     # setup loop too, so a wedged CYW43 or hang anywhere in boot reboots the
-    # device instead of sitting at the splash forever.
+    # device instead of remaining stuck during startup.
     # NOTE: RP2350 WDT max timeout is 8388ms — 8000 is the safe ceiling.
     # Long blocking waits (BLE radio reset) feed it via callbacks.
     wdt = machine.WDT(timeout=8000)
@@ -114,26 +135,32 @@ def main():
     jd = jpegdec.JPEG(renderer.graphics)
     print("[BOOT] Renderer ready, Core 1 display thread started")
     
-    # Draw hardcoded splash screen ONCE — never touched again until first artwork
-    print("[BOOT] Drawing splash screen...")
+    # Keep the Spotify logo visible throughout startup and network setup.
+    print("[BOOT] Drawing Spotify logo splash...")
+    idle_phase = 0
+    last_idle_frame_ms = time.ticks_ms()
+    last_idle_phase_ms = last_idle_frame_ms
     draw_splash(renderer)
     renderer.update_display()
-    renderer.save_clean_frame()  # So transition_slide wipes from splash → artwork
-    print("[BOOT] Splash screen displayed")
+    renderer.save_clean_frame()
+    print("[BOOT] Spotify logo splash displayed")
     
     # Progress bar state
     track_progress = 0
     track_duration = 0
-    # Idle timeout state — return to splash after inactivity
+    # Idle timeout state — return to animated art after inactivity
     idle_timeout_ms = config.IDLE_TIMEOUT_MINUTES * 60 * 1000
     # Mutable container so BLE handler can update it (MicroPython nonlocal is unreliable)
     _idle_ref = [idle_timeout_ms]
     is_playing = False
     last_playing_time_ms = 0
+    playback_state_seen = False
     splash_showing = False  # Block re-entry until playback actually resumes
+    idle_art_showing = False
     last_progress_update = 0
     last_network_print_ms = 0  # Periodic network diagnostics
     current_accent_color = config.PROGRESS_BAR_COLOR
+    _gradient_ref = [False]
 
     # --- BLE Config Service (runs in background via IRQ) ---
     # Define deferred-save state BEFORE the try block so the main loop can
@@ -156,6 +183,9 @@ def main():
                 "TIME_ZONE_OFFSET": config.TIME_ZONE_OFFSET,
                 "GAMMA": config.GAMMA,
                 "CONTRAST": config.CONTRAST,
+                "IDLE_ART_PALETTE": config.IDLE_ART_PALETTE,
+                "IDLE_ART_SPEED": config.IDLE_ART_SPEED,
+                "IDLE_ART_SCALE": config.IDLE_ART_SCALE,
             }
             # Atomic write: write to a temp file first, then rename over the
             # original. A power cut mid-write can't corrupt the existing config.
@@ -185,15 +215,19 @@ def main():
         ble_cfg.set_config_json(build_config_json())
         
         def ble_config_handler(json_str):
+            old_wifi_networks = config.WIFI_NETWORKS
             if apply_config_json(json_str):
                 ble_cfg.set_config_json(build_config_json())
                 _idle_ref[0] = config.IDLE_TIMEOUT_MINUTES * 60 * 1000
+                _gradient_ref[0] = True
                 # Apply live: brightness
                 renderer.brightness_scale[0] = int(config.BRIGHTNESS * 100)
                 # Rebuild gamma LUTs (handles both gamma + contrast)
                 renderer.rebuild_gamma_luts()
-                # Flag Wi-Fi reset so setup loop / main loop picks up new credentials
-                _wifi_config_changed[0] = True
+                # Only reconnect if credentials changed; visual adjustments
+                # should not interrupt Spotify polling or setup.
+                if config.WIFI_NETWORKS != old_wifi_networks:
+                    _wifi_config_changed[0] = True
                 # Debounced save: flag for main loop
                 _pending_save[0] = True
         
@@ -230,7 +264,7 @@ def main():
     current_art_url = None
     first_artwork_displayed = False
 
-    # 2. Setup Loop — static logo stays on screen, zero display updates
+    # 2. Setup Loop — keep the Spotify logo visible during network setup
     print("[BOOT] Entering Setup Loop...")
     setup_state = "WIFI"
     setup_complete = False
@@ -302,8 +336,9 @@ def main():
             _wifi_config_changed[0] = False
             spotify_client.reset_wifi_state()
             _wifi_start_ms = time.ticks_ms()
-            _qr_shown = False  # Hide QR — splash will redraw if WiFi still fails
+            _qr_shown = False  # Hide QR — restore the boot splash
             draw_splash(renderer)
+            renderer.save_clean_frame()
             renderer.update_display()
             print("[SETUP] Wi-Fi credentials updated via BLE, retrying...")
         
@@ -311,6 +346,11 @@ def main():
             ip = spotify_client.connect_wifi()
             if ip:
                 print(f"[SETUP] Wi-Fi connected: {ip}")
+                if _qr_shown:
+                    _qr_shown = False
+                    draw_splash(renderer)
+                    renderer.save_clean_frame()
+                    renderer.update_display()
                 # Clear the CYW43 reboot flag — chip is healthy again, so a
                 # future wedge is allowed one more auto-recovery.
                 try:
@@ -329,11 +369,12 @@ def main():
                     set_ble_status("wifi_failed", message="Scan QR to configure WiFi")
                     mv = memoryview(renderer.graphics)
                     mv[:8192] = _qr_data
+                    renderer.save_clean_frame()
                     renderer.update_display()
                     _qr_shown = True
                 elif _setup_attempt % 20 == 0:  # Every ~2 seconds
                     print(f"[SETUP] Still waiting for Wi-Fi... (attempt {_setup_attempt})")
-        
+
         elif setup_state == "TIME":
             print("[SETUP] Syncing NTP time...")
             ok = spotify_client.sync_time(callback=wdt.feed)
@@ -344,10 +385,12 @@ def main():
         elif setup_state == "COMPLETE":
             print("[SETUP] Setup complete!")
             setup_complete = True
-    
+
+        # Logo remains static through setup; QR, when shown, also stays static.
+
     led.off() # LED off means "Running normally"
     print("Starting Main Loop...")
-    # WDT was already started at the top of main() (60s) — no new one needed.
+    # WDT was already started at the top of main() — no new one needed.
     
     _last_gc_ms = 0
     _last_heartbeat_ms = 0
@@ -357,6 +400,8 @@ def main():
     _wifi_down_since_ms = None
     
     print("[BOOT] === Main loop starting ===")
+    # Begin no-playback timing after boot/setup, not while the logo is up.
+    last_playing_time_ms = time.ticks_ms()
     
     while True:
         try:
@@ -403,6 +448,10 @@ def main():
                 spotify_client.reset_wifi_state()
                 access_token = None  # Force token re-fetch on new connection
                 print("[MAIN] Wi-Fi credentials updated via BLE, resetting connection...")
+            if _gradient_ref[0] and idle_art_showing:
+                _gradient_ref[0] = False
+                draw_idle_art(renderer, idle_phase)
+                renderer.save_clean_frame()
             # Debounced flash save (at most once per 3 seconds)
             if _pending_save[0] and time.ticks_diff(now_ms, _last_save_tick[0]) > 3000:
                 print("[SAVE] Writing config.json to flash...")
@@ -440,66 +489,86 @@ def main():
                 # Skip track info poll if we don't have a valid token
                 if access_token is None:
                     print("[POLL] No valid token, skipping track info fetch")
-                    continue
-                
-                # Check track info (feed WDT via callback — fetch can take seconds)
-                _t0 = time.ticks_ms()
-                info = spotify_client.get_current_track_info(access_token, callback=wdt.feed)
-                _t1 = time.ticks_ms()
-                print(f"[POLL] Track info fetch took {time.ticks_diff(_t1, _t0)}ms")
-                if info:
-                    new_url = info["url"]
-                    if new_url and new_url != current_art_url and not splash_showing:
-                        print(f"[POLL] New artwork detected: {new_url}")
-                        _t0 = time.ticks_ms()
-                        img_data = spotify_client.download_album_art(new_url, on_progress=wdt.feed)
-                        _t1 = time.ticks_ms()
-                        if img_data:
-                            print(f"[POLL] Artwork downloaded ({len(img_data)}B, {time.ticks_diff(_t1, _t0)}ms)")
-                            current_art_url = new_url
-                            print("[POLL] Decoding JPEG...")
-                            jd.open_RAM(img_data)
-                            jd.decode(0, 0, jpegdec.JPEG_SCALE_FULL)
-                            del img_data
-                            gc.collect()
-                            # Feed watchdog during the blocking transition.
-                            # BLE updates are deferred to the main loop —
-                            # servicing BLE here can starve Wi-Fi on the
-                            # shared CYW43439 radio.
-                            def _on_transition_step():
-                                wdt.feed()
-                            print(f"[POLL] Starting slide transition (speed={config.TRANSITION_SPEED})...")
-                            _t0 = time.ticks_ms()
-                            renderer.transition_slide(speed=config.TRANSITION_SPEED, on_step=_on_transition_step) 
-                            _t1 = time.ticks_ms()
-                            print(f"[POLL] Transition complete ({time.ticks_diff(_t1, _t0)}ms)")
-                            first_artwork_displayed = True
-                            brightness = renderer.get_bottom_brightness()
-                            current_accent_color = (0, 0, 0) if brightness > 60 else (255, 255, 255)
-                        else:
-                            print(f"[POLL] Artwork download FAILED ({time.ticks_diff(_t1, _t0)}ms)")
-                    
-                    track_progress, track_duration, is_playing = info["progress_ms"], info["duration_ms"], info["is_playing"]
-                    last_progress_update = now_ms
-                    if is_playing:
-                        last_playing_time_ms = now_ms
-                        if splash_showing:
-                            # Playback resumed — allow the next poll to transition back
-                            print("[POLL] Playback resumed, clearing splash state")
-                            splash_showing = False
-                            current_art_url = None
                 else:
-                    print("[POLL] No track info returned (nothing playing or error)")
+                    # Check track info (feed WDT via callback — fetch can take seconds)
+                    _t0 = time.ticks_ms()
+                    info = spotify_client.get_current_track_info(access_token, callback=wdt.feed)
+                    _t1 = time.ticks_ms()
+                    print(f"[POLL] Track info fetch took {time.ticks_diff(_t1, _t0)}ms")
+                    if info:
+                        new_url = info["url"]
+                        if new_url and new_url != current_art_url and not splash_showing:
+                            print(f"[POLL] New artwork detected: {new_url}")
+                            _t0 = time.ticks_ms()
+                            img_data = spotify_client.download_album_art(new_url, on_progress=wdt.feed)
+                            _t1 = time.ticks_ms()
+                            if img_data:
+                                print(f"[POLL] Artwork downloaded ({len(img_data)}B, {time.ticks_diff(_t1, _t0)}ms)")
+                                current_art_url = new_url
+                                print("[POLL] Decoding JPEG...")
+                                jd.open_RAM(img_data)
+                                jd.decode(0, 0, jpegdec.JPEG_SCALE_FULL)
+                                del img_data
+                                gc.collect()
+                                # Feed watchdog during the blocking transition.
+                                # BLE updates are deferred to the main loop —
+                                # servicing BLE here can starve Wi-Fi on the
+                                # shared CYW43439 radio.
+                                def _on_transition_step():
+                                    wdt.feed()
+                                print(f"[POLL] Starting slide transition (speed={config.TRANSITION_SPEED})...")
+                                _t0 = time.ticks_ms()
+                                renderer.transition_slide(speed=config.TRANSITION_SPEED, on_step=_on_transition_step)
+                                _t1 = time.ticks_ms()
+                                print(f"[POLL] Transition complete ({time.ticks_diff(_t1, _t0)}ms)")
+                                first_artwork_displayed = True
+                                brightness = renderer.get_bottom_brightness()
+                                current_accent_color = (0, 0, 0) if brightness > 60 else (255, 255, 255)
+                            else:
+                                print(f"[POLL] Artwork download FAILED ({time.ticks_diff(_t1, _t0)}ms)")
+
+                        track_progress, track_duration, is_playing = info["progress_ms"], info["duration_ms"], info["is_playing"]
+                        last_progress_update = now_ms
+                        if is_playing:
+                            last_playing_time_ms = now_ms
+                            idle_art_showing = False
+                            if splash_showing:
+                                # Playback resumed — allow the next poll to transition back
+                                print("[POLL] Playback resumed, clearing idle-art state")
+                                splash_showing = False
+                                idle_art_showing = False
+                                current_art_url = None
+                        elif not playback_state_seen:
+                            # Start the idle timer when the first paused/stopped
+                            # state is observed, rather than measuring from boot.
+                            last_playing_time_ms = now_ms
+                        playback_state_seen = True
+                    else:
+                        # None means an API/network failure; preserve the last
+                        # known playback state instead of starting idle timeout.
+                        print("[POLL] Track status unavailable; keeping last playback state")
 
             if first_artwork_displayed:
                 renderer.restore_clean_frame()
-                if is_playing and track_duration > 0:
+                if (not is_playing and not idle_art_showing and _idle_ref[0] > 0
+                        and time.ticks_diff(now_ms, last_playing_time_ms) > _idle_ref[0]):
+                    print(f"[IDLE] Timeout reached ({_idle_ref[0]//60000}min) — showing abstract idle artwork")
+                    idle_phase = 0
+                    draw_idle_art(renderer, idle_phase)
+                    renderer.save_clean_frame()
+                    splash_showing = True
+                    idle_art_showing = True
+                    first_artwork_displayed = False
+                    current_art_url = None
+                    last_idle_frame_ms = now_ms
+                    last_idle_phase_ms = now_ms
+                if first_artwork_displayed and is_playing and track_duration > 0:
                     current_progress = min(track_duration, track_progress + time.ticks_diff(now_ms, last_progress_update))
                     if config.SHOW_PROGRESS:
                         bar_width = int((current_progress / track_duration) * 64)
                         renderer.graphics.set_pen(renderer.graphics.create_pen(*current_accent_color))
                         renderer.graphics.rectangle(0, config.PROGRESS_BAR_Y, bar_width, config.PROGRESS_BAR_HEIGHT)
-                if config.SHOW_CLOCK:
+                if first_artwork_displayed and config.SHOW_CLOCK:
                     hh, mm, ss = spotify_client.get_local_time()
                     # Sample brightness behind the clock to pick a contrasting color
                     # Clock text is ~5 chars × 4px wide = 20px, 5px tall
@@ -517,17 +586,32 @@ def main():
                         _clock_color = config.CLOCK_COLOR
                     renderer.draw_text(f"{hh:02}:{mm:02}", _cx, _cy, _clock_color)
                 
-                # Idle timeout: return to splash after inactivity
-                if not is_playing and _idle_ref[0] > 0:
-                    if time.ticks_diff(now_ms, last_playing_time_ms) > _idle_ref[0]:
-                        print(f"[IDLE] Timeout reached ({_idle_ref[0]//60000}min) — returning to splash screen")
-                        draw_splash(renderer)
-                        renderer.save_clean_frame()
-                        splash_showing = True
-                        first_artwork_displayed = False
-                        current_art_url = None
-                        last_playing_time_ms = now_ms
-            # else: nothing — static logo stays untouched until first artwork arrives
+            elif not first_artwork_displayed and not _qr_shown:
+                # Preserve the Spotify logo until setup is done and the
+                # configured idle timeout has elapsed without playback.
+                idle_elapsed = time.ticks_diff(now_ms, last_playing_time_ms)
+                if (not idle_art_showing and _idle_ref[0] > 0
+                        and idle_elapsed > _idle_ref[0]):
+                    print("[IDLE] No playback since startup — showing abstract idle artwork")
+                    idle_art_showing = True
+                    splash_showing = True
+                    idle_phase = 0
+                    last_idle_frame_ms = now_ms
+                    last_idle_phase_ms = now_ms
+                    draw_idle_art(renderer, idle_phase)
+                    renderer.save_clean_frame()
+            # else: QR code remains static while Wi-Fi setup is unresolved.
+
+            # Keep the idle gradient moving while showing (without running the
+            # full 64x64 renderer at the main-loop's polling rate).
+            if (not first_artwork_displayed and idle_art_showing
+                    and not _qr_shown and time.ticks_diff(now_ms, last_idle_frame_ms) >= 500):
+                if time.ticks_diff(now_ms, last_idle_phase_ms) >= 1000:
+                    idle_phase = (idle_phase + 1) & 255
+                    last_idle_phase_ms = now_ms
+                draw_idle_art(renderer, idle_phase)
+                renderer.save_clean_frame()
+                last_idle_frame_ms = now_ms
 
             # CRITICAL: Atomic Double Buffer Flip
             renderer.update_display()
