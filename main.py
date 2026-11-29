@@ -13,11 +13,12 @@ from idle_art import render_gradient
 # Onboard LED for status
 led = machine.Pin("LED", machine.Pin.OUT)
 
-def draw_idle_art(renderer, phase):
+def draw_idle_art(renderer, phase, palette_phase):
     """Render one animated gradient frame directly into the framebuffer."""
     render_gradient(
         memoryview(renderer.graphics), phase,
-        config.IDLE_ART_PALETTE, config.IDLE_ART_SPEED, config.IDLE_ART_SCALE
+        config.IDLE_ART_PALETTE, config.IDLE_ART_SPEED, config.IDLE_ART_SCALE,
+        palette_phase
     )
 
 def draw_splash(renderer):
@@ -52,7 +53,7 @@ def load_persisted_config():
             if "IDLE_ART_PALETTE" in d:
                 config.IDLE_ART_PALETTE = max(0, min(4, int(d["IDLE_ART_PALETTE"])))
             if "IDLE_ART_SPEED" in d:
-                config.IDLE_ART_SPEED = max(1, min(5, int(d["IDLE_ART_SPEED"])))
+                config.IDLE_ART_SPEED = max(1, min(10, int(d["IDLE_ART_SPEED"])))
             if "IDLE_ART_SCALE" in d:
                 config.IDLE_ART_SCALE = max(1, min(5, int(d["IDLE_ART_SCALE"])))
             print("[Config] Loaded persisted config from /config.json")
@@ -104,7 +105,7 @@ def apply_config_json(json_str):
         if "IDLE_ART_PALETTE" in d:
             config.IDLE_ART_PALETTE = max(0, min(4, int(d["IDLE_ART_PALETTE"])))
         if "IDLE_ART_SPEED" in d:
-            config.IDLE_ART_SPEED = max(1, min(5, int(d["IDLE_ART_SPEED"])))
+            config.IDLE_ART_SPEED = max(1, min(10, int(d["IDLE_ART_SPEED"])))
         if "IDLE_ART_SCALE" in d:
             config.IDLE_ART_SCALE = max(1, min(5, int(d["IDLE_ART_SCALE"])))
         print("[Config] Applied live config from BLE")
@@ -138,6 +139,7 @@ def main():
     # Keep the Spotify logo visible throughout startup and network setup.
     print("[BOOT] Drawing Spotify logo splash...")
     idle_phase = 0
+    idle_palette_phase = 0
     last_idle_frame_ms = time.ticks_ms()
     last_idle_phase_ms = last_idle_frame_ms
     draw_splash(renderer)
@@ -406,6 +408,7 @@ def main():
     while True:
         try:
             now_ms = time.ticks_ms()
+            idle_frame_updated = False
             wdt.feed()  # Kick the watchdog every iteration
             _loop_count += 1
             
@@ -450,8 +453,7 @@ def main():
                 print("[MAIN] Wi-Fi credentials updated via BLE, resetting connection...")
             if _gradient_ref[0] and idle_art_showing:
                 _gradient_ref[0] = False
-                draw_idle_art(renderer, idle_phase)
-                renderer.save_clean_frame()
+                last_idle_frame_ms = time.ticks_add(now_ms, -100)
             # Debounced flash save (at most once per 3 seconds)
             if _pending_save[0] and time.ticks_diff(now_ms, _last_save_tick[0]) > 3000:
                 print("[SAVE] Writing config.json to flash...")
@@ -554,13 +556,11 @@ def main():
                         and time.ticks_diff(now_ms, last_playing_time_ms) > _idle_ref[0]):
                     print(f"[IDLE] Timeout reached ({_idle_ref[0]//60000}min) — showing abstract idle artwork")
                     idle_phase = 0
-                    draw_idle_art(renderer, idle_phase)
-                    renderer.save_clean_frame()
                     splash_showing = True
                     idle_art_showing = True
                     first_artwork_displayed = False
                     current_art_url = None
-                    last_idle_frame_ms = now_ms
+                    last_idle_frame_ms = time.ticks_add(now_ms, -100)
                     last_idle_phase_ms = now_ms
                 if first_artwork_displayed and is_playing and track_duration > 0:
                     current_progress = min(track_duration, track_progress + time.ticks_diff(now_ms, last_progress_update))
@@ -596,25 +596,28 @@ def main():
                     idle_art_showing = True
                     splash_showing = True
                     idle_phase = 0
-                    last_idle_frame_ms = now_ms
+                    last_idle_frame_ms = time.ticks_add(now_ms, -100)
                     last_idle_phase_ms = now_ms
-                    draw_idle_art(renderer, idle_phase)
-                    renderer.save_clean_frame()
             # else: QR code remains static while Wi-Fi setup is unresolved.
 
-            # Keep the idle gradient moving while showing (without running the
-            # full 64x64 renderer at the main-loop's polling rate).
+            # Advance the artwork at a 10 FPS cap. The texture phase moves on
+            # every frame; the palette phase advances once per second so color
+            # combinations continue to drift much more slowly.
             if (not first_artwork_displayed and idle_art_showing
-                    and not _qr_shown and time.ticks_diff(now_ms, last_idle_frame_ms) >= 500):
+                    and not _qr_shown and time.ticks_diff(now_ms, last_idle_frame_ms) >= 100):
                 if time.ticks_diff(now_ms, last_idle_phase_ms) >= 1000:
-                    idle_phase = (idle_phase + 1) & 255
+                    idle_palette_phase = (idle_palette_phase + 1) & 255
                     last_idle_phase_ms = now_ms
-                draw_idle_art(renderer, idle_phase)
+                idle_phase = (idle_phase + max(1, config.IDLE_ART_SPEED)) & 255
+                draw_idle_art(renderer, idle_phase, idle_palette_phase)
                 renderer.save_clean_frame()
                 last_idle_frame_ms = now_ms
+                idle_frame_updated = True
 
             # CRITICAL: Atomic Double Buffer Flip
-            renderer.update_display()
+            # A static idle frame needs no repeated gamma conversion/buffer copy.
+            if not idle_art_showing or idle_frame_updated:
+                renderer.update_display()
             time.sleep_ms(1)
             
         except Exception as e:

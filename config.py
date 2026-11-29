@@ -20,7 +20,7 @@ REFRESH_TOKEN = "AQAxPDQwFS4Xt6jWnEkIRtzbGrzakSPCXJHCgP-Ip0TQKUlNk4TuodOUqMiq2GU
 SPOTIFY_POLL_INTERVAL = 4 # Poll every 4s. Progress bar is locally interpolated smoothly in main.py anyway!
 IDLE_TIMEOUT_MINUTES = 15 # Show animated idle artwork after this many minutes without playback
 IDLE_ART_PALETTE = 4      # 0-3 curated palettes, 4 slowly cycles through all palettes
-IDLE_ART_SPEED = 1        # 1 (gentle) to 5 (faster movement)
+IDLE_ART_SPEED = 2        # 1 (gentle) to 10 (faster movement)
 IDLE_ART_SCALE = 2        # 1 (large flowing forms) to 5 (smaller forms)
 
 # Display Configuration (64x64 HUB75)

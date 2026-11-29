@@ -48,12 +48,12 @@ _ACTIVE_RAMPS = (bytearray(256), bytearray(256), bytearray(256))
 _PALETTE_BLEND_PHASE = -1
 _PALETTE_BLEND_INDEX = -1
 
-def render_gradient(frame, phase, palette_index=0, speed=1, scale=1):
+def render_gradient(frame, phase, palette_index=0, speed=1, scale=1, palette_phase=None):
     """Render shifting abstract gradient forms into a writable RGB565 frame.
 
     ``phase`` is a slowly incremented 0..255 value. ``palette_index`` selects
     one of four curated palettes, or 4 to cycle slowly through all palettes.
-    ``speed`` controls motion (1..5) and ``scale`` controls the size of the
+    ``speed`` controls motion (1..10) and ``scale`` controls the size of the
     overlapping abstract color forms (1..5).
     """
     if len(frame) < _FRAME_BYTES:
@@ -61,13 +61,15 @@ def render_gradient(frame, phase, palette_index=0, speed=1, scale=1):
 
     palette_choice = int(palette_index)
     global _PALETTE_BLEND_PHASE, _PALETTE_BLEND_INDEX
-    blend_phase = (int(phase) & 255) >> 2
+    if palette_phase is None:
+        palette_phase = phase
+    blend_phase = (int(palette_phase) & 255) >> 4
     if palette_choice == 4:
         if blend_phase != _PALETTE_BLEND_PHASE or palette_choice != _PALETTE_BLEND_INDEX:
-            palette_position = blend_phase >> 4
+            palette_position = blend_phase >> 6
             palette_a = _PALETTE_RAMPS[palette_position]
             palette_b = _PALETTE_RAMPS[(palette_position + 1) % len(_PALETTE_RAMPS)]
-            blend = (blend_phase & 15) * 255 // 15
+            blend = (blend_phase & 63) * 255 // 63
             for i in range(256):
                 _ACTIVE_RAMPS[0][i] = (palette_a[0][i] * (255 - blend) + palette_b[0][i] * blend) // 255
                 _ACTIVE_RAMPS[1][i] = (palette_a[1][i] * (255 - blend) + palette_b[1][i] * blend) // 255
@@ -83,11 +85,11 @@ def render_gradient(frame, phase, palette_index=0, speed=1, scale=1):
             _ACTIVE_RAMPS[2][:] = palette_a[2]
             _PALETTE_BLEND_INDEX = palette_index
             _PALETTE_BLEND_PHASE = blend_phase
-    motion = max(1, min(5, int(speed)))
+    motion = max(1, min(10, int(speed)))
     shape_scale = max(1, min(5, int(scale)))
     # Cached small tables keep the per-pixel loop integer-only.
-    phase_x = (int(phase) & 255) * motion // 5
-    phase_y = (int(phase) & 255) * motion // 7
+    phase_x = (int(phase) & 255) * motion // 2
+    phase_y = (int(phase) & 255) * motion * 5 // 14
     frequency = shape_scale
     offset = 0
 
