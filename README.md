@@ -242,6 +242,11 @@ for that long, animated abstract gradient artwork replaces the logo or album
 art. When playback resumes, the next poll triggers a fresh artwork download
 and slide transition.
 
+Lava lamp mode generates randomly sized and colored blobs below the screen;
+they rise with randomized horizontal and vertical velocities, merge into
+permanently mixed colors on contact, and are replaced after exiting the top.
+Palette changes affect newly generated blobs; existing blobs retain their color.
+
 ### Error handling:
 Any exception in the main loop is caught, logged, and the loop continues after
 a 1-second sleep. The watchdog ensures a full reboot if the loop hangs entirely.

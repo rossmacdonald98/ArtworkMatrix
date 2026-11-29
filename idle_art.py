@@ -2,6 +2,7 @@
 
 import math
 import micropython
+from array import array
 try:
     import urandom as random
 except ImportError:
@@ -54,67 +55,87 @@ _PIXEL_RAMPS = bytearray(768)
 _PALETTE_BLEND_PHASE = -1
 _PALETTE_BLEND_INDEX = -1
 _SEEDS = tuple(random.getrandbits(8) for _ in range(8))
-_LAVA_BLOBS = bytearray(12)
-# Fixed-point positions and velocities in 1/64 pixel units. Hot wax rises;
-# cool wax sinks. Temperature changes near the top/bottom of the lamp.
-_LAVA_X = [(12 + i * 13) * 64 for i in range(4)]
-_LAVA_Y = [(14 + i * 12) * 64 for i in range(4)]
-_LAVA_VX = [0, 2, -2, 0]
-_LAVA_VY = [4, 2, -2, -4]
-_LAVA_HEAT = [35, 95, 175, 235]
+_LAVA_COUNT = 6
+# Viper record: x/y offset by 32 pixels (quarter-pixel units), radius in
+# quarter pixels, persistent RGB, active flag. Array keeps uint16 alignment.
+_LAVA_BLOBS = array('H', [0] * (_LAVA_COUNT * 7))
+_LAVA_X = [0] * _LAVA_COUNT
+_LAVA_Y = [0] * _LAVA_COUNT
+_LAVA_VX = [0] * _LAVA_COUNT
+_LAVA_VY = [0] * _LAVA_COUNT
+_LAVA_MASS = [0] * _LAVA_COUNT  # Radius squared, a 2D volume approximation.
+_LAVA_RED = [0] * _LAVA_COUNT
+_LAVA_GREEN = [0] * _LAVA_COUNT
+_LAVA_BLUE = [0] * _LAVA_COUNT
+_LAVA_DELAY = [i * 45 for i in range(_LAVA_COUNT)]
 _LAVA_LAST_PHASE = None
 
-def _step_lava():
-    """Advance one small stylized buoyancy/gravity simulation step."""
-    for i in range(4):
-        y = _LAVA_Y[i]
-        heat = _LAVA_HEAT[i]
-        # Heat at the base, cool at the top, and retain thermal inertia while
-        # travelling so each blob alternately rises and falls.
-        if y > 46 * 64:
-            heat = min(255, heat + 3)
-        elif y < 18 * 64:
-            heat = max(0, heat - 3)
-        _LAVA_HEAT[i] = heat
+def _spawn_lava(i, scale):
+    """Create a random blob just below the screen, using the current palette."""
+    radius = max(5, 16 - scale * 2 + random.getrandbits(3))
+    shade = random.getrandbits(8)
+    _LAVA_MASS[i] = radius * radius
+    _LAVA_X[i] = (6 + random.getrandbits(6) % 52) * 64
+    _LAVA_Y[i] = (64 + radius) * 64
+    _LAVA_VX[i] = random.getrandbits(4) - 8
+    _LAVA_VY[i] = -(8 + random.getrandbits(5))
+    _LAVA_RED[i] = _PIXEL_RAMPS[shade]
+    _LAVA_GREEN[i] = _PIXEL_RAMPS[256 + shade]
+    _LAVA_BLUE[i] = _PIXEL_RAMPS[512 + shade]
 
-        # Positive y is downward: gravity is represented by the neutral
-        # temperature threshold, and hot wax is buoyant in the surrounding oil.
-        vy = _LAVA_VY[i]
-        if vy > 0:
-            vy -= 1
-        elif vy < 0:
-            vy += 1
-        if heat < 108:
-            vy += 2
-        elif heat > 148:
-            vy -= 2
-        vy = max(-28, min(28, vy))
-        # Small stochastic convection makes each run different without jumps.
-        vx = _LAVA_VX[i]
-        if vx > 0:
-            vx -= 1
-        elif vx < 0:
-            vx += 1
-        vx += random.getrandbits(1) - random.getrandbits(1)
-        vx = max(-12, min(12, vx))
-        x = _LAVA_X[i] + vx
-        y += vy
-        if x < 8 * 64:
-            x = 8 * 64
-            vx = abs(vx) // 2
-        elif x > 55 * 64:
-            x = 55 * 64
-            vx = -(abs(vx) // 2)
-        if y < 5 * 64:
-            y = 5 * 64
-            vy = abs(vy) // 3
-        elif y > 58 * 64:
-            y = 58 * 64
-            vy = -(abs(vy) // 3)
+def _merge_lava(i, j):
+    """Combine two touching blobs into one mass and permanently mixed color."""
+    a = _LAVA_MASS[i]
+    b = _LAVA_MASS[j]
+    total = a + b
+    for values in (_LAVA_X, _LAVA_Y, _LAVA_VX, _LAVA_VY,
+                   _LAVA_RED, _LAVA_GREEN, _LAVA_BLUE):
+        values[i] = (values[i] * a + values[j] * b) // total
+    # Keep the rendered radius within the off-screen coordinate guard.
+    _LAVA_MASS[i] = min(31 * 31, total)
+    _LAVA_MASS[j] = 0
+    _LAVA_DELAY[j] = 45 + random.getrandbits(7)
+
+def _step_lava(scale):
+    """Move blobs upward and replace them only after they leave the top."""
+    for i in range(_LAVA_COUNT):
+        if not _LAVA_MASS[i]:
+            if _LAVA_DELAY[i] > 0:
+                _LAVA_DELAY[i] -= 1
+            else:
+                _spawn_lava(i, scale)
+            continue
+        x = _LAVA_X[i] + _LAVA_VX[i]
+        y = _LAVA_Y[i] + _LAVA_VY[i]
+        if x < 0:
+            x = 0
+            _LAVA_VX[i] = abs(_LAVA_VX[i])
+        elif x > 63 * 64:
+            x = 63 * 64
+            _LAVA_VX[i] = -abs(_LAVA_VX[i])
         _LAVA_X[i], _LAVA_Y[i] = x, y
-        _LAVA_VX[i], _LAVA_VY[i] = vx, vy
+        radius = min(31, int(math.sqrt(_LAVA_MASS[i])))
+        if y + radius * 64 < 0:
+            _LAVA_MASS[i] = 0
+            _LAVA_DELAY[i] = 35 + random.getrandbits(7)
 
-def _advance_lava(phase):
+    # Fuse on substantial overlap rather than merging fields that merely
+    # graze. Mass-weighted RGB remains with the survivor until it exits.
+    for i in range(_LAVA_COUNT):
+        if not _LAVA_MASS[i]:
+            continue
+        for j in range(i + 1, _LAVA_COUNT):
+            if not _LAVA_MASS[j]:
+                continue
+            radius_i = min(31, int(math.sqrt(_LAVA_MASS[i])))
+            radius_j = min(31, int(math.sqrt(_LAVA_MASS[j])))
+            dx = (_LAVA_X[i] - _LAVA_X[j]) // 64
+            dy = (_LAVA_Y[i] - _LAVA_Y[j]) // 64
+            threshold = (radius_i + radius_j) * 2 // 5
+            if dx * dx + dy * dy <= threshold * threshold:
+                _merge_lava(i, j)
+
+def _advance_lava(phase, scale):
     """Advance by phase increments, bounded after pauses or mode changes."""
     global _LAVA_LAST_PHASE
     tick = int(phase) & 0xfffff
@@ -126,11 +147,17 @@ def _advance_lava(phase):
             steps = 0  # Do not jump or simulate a long backlog after a reset.
     _LAVA_LAST_PHASE = tick
     for _ in range(steps):
-        _step_lava()
-    for i in range(4):
-        _LAVA_BLOBS[i * 3] = _LAVA_X[i] // 16
-        _LAVA_BLOBS[i * 3 + 1] = _LAVA_Y[i] // 16
-        _LAVA_BLOBS[i * 3 + 2] = 90 + i * 45
+        _step_lava(scale)
+    for i in range(_LAVA_COUNT):
+        base = i * 7
+        _LAVA_BLOBS[base + 6] = 1 if _LAVA_MASS[i] else 0
+        if _LAVA_MASS[i]:
+            _LAVA_BLOBS[base] = (_LAVA_X[i] + 32 * 64) // 16
+            _LAVA_BLOBS[base + 1] = (_LAVA_Y[i] + 32 * 64) // 16
+            _LAVA_BLOBS[base + 2] = min(31, int(math.sqrt(_LAVA_MASS[i]))) * 4
+            _LAVA_BLOBS[base + 3] = _LAVA_RED[i]
+            _LAVA_BLOBS[base + 4] = _LAVA_GREEN[i]
+            _LAVA_BLOBS[base + 5] = _LAVA_BLUE[i]
 
 def _motion_wave(tick, shift, seed):
     """Sample a seeded periodic oscillator with sub-step interpolation."""
@@ -187,13 +214,9 @@ def _render_pixels(frame, wave, ramps, params: int):
 
 @micropython.viper
 def _render_lava(frame, ramps, blobs, scale: int):
-    """Render four soft merging, colored blobs over a black background."""
+    """Render soft merging, colored blobs over a black background."""
     pixels = ptr8(frame)
-    colors = ptr8(ramps)
-    centers = ptr8(blobs)
-    # Scale 1 gives broad forms; scale 5 gives smaller forms.
-    radius = 23 - scale * 2
-    radius_sq = radius * radius
+    centers = ptr16(blobs)
     offset = 0
     for y in range(64):
         for x in range(64):
@@ -201,20 +224,23 @@ def _render_lava(frame, ramps, blobs, scale: int):
             weighted_red = 0
             weighted_green = 0
             weighted_blue = 0
-            for i in range(4):
-                cx = int(centers[i * 3])
-                cy = int(centers[i * 3 + 1])
-                dx = x * 4 - cx
-                dy = y * 4 - cy
-                distance_sq = dx * dx + dy * dy
-                if distance_sq < radius_sq * 16:
-                    influence = (radius_sq * 16 - distance_sq) * 255 // (radius_sq * 16)
-                    influence = influence * influence // 255
-                    field += influence
-                    shade = int(centers[i * 3 + 2])
-                    weighted_red += influence * int(colors[shade])
-                    weighted_green += influence * int(colors[256 + shade])
-                    weighted_blue += influence * int(colors[512 + shade])
+            for i in range(6):
+                base = i * 7
+                if int(centers[base + 6]):
+                    cx = int(centers[base]) - 128
+                    cy = int(centers[base + 1]) - 128
+                    radius = int(centers[base + 2])
+                    dx = x * 4 - cx
+                    dy = y * 4 - cy
+                    distance_sq = dx * dx + dy * dy
+                    radius_sq = radius * radius
+                    if distance_sq < radius_sq:
+                        influence = (radius_sq - distance_sq) * 255 // radius_sq
+                        influence = influence * influence // 255
+                        field += influence
+                        weighted_red += influence * int(centers[base + 3])
+                        weighted_green += influence * int(centers[base + 4])
+                        weighted_blue += influence * int(centers[base + 5])
 
             pixel = 0
             if field > 45:
@@ -280,7 +306,7 @@ def render_gradient(frame, phase, palette_index=0, speed=1, scale=1, palette_pha
     _PIXEL_RAMPS[256:512] = _ACTIVE_RAMPS[1]
     _PIXEL_RAMPS[512:768] = _ACTIVE_RAMPS[2]
     if mode == 1:
-        _advance_lava(tick)
+        _advance_lava(tick, shape_scale)
         _render_lava(frame, _PIXEL_RAMPS, _LAVA_BLOBS, shape_scale)
     else:
         params = phase_x | (phase_y << 8) | (phase_diag << 16) | (shape_scale << 24)
