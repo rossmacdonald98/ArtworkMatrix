@@ -55,7 +55,7 @@ _PIXEL_RAMPS = bytearray(768)
 _PALETTE_BLEND_PHASE = -1
 _PALETTE_BLEND_INDEX = -1
 _SEEDS = tuple(random.getrandbits(8) for _ in range(8))
-_LAVA_COUNT = 10
+_LAVA_COUNT = 16
 # Viper record: offset x/y, quarter-pixel x/y radii, RGB, active flag.
 _LAVA_BLOBS = array('H', [0] * (_LAVA_COUNT * 8))
 _LAVA_X = [0] * _LAVA_COUNT
@@ -306,7 +306,7 @@ def _render_lava(frame, ramps, blobs, scale: int):
             weighted_red = 0
             weighted_green = 0
             weighted_blue = 0
-            for i in range(10):
+            for i in range(16):
                 base = i * 8
                 if int(centers[base + 7]):
                     cx = int(centers[base]) - 128
@@ -338,15 +338,15 @@ def _render_lava(frame, ramps, blobs, scale: int):
             pixels[offset + 1] = pixel & 255
             offset += 2
 
-def render_gradient(frame, phase, palette_index=0, speed=1, scale=1, palette_phase=None, mode=0, density=6):
+def render_gradient(frame, phase, palette_index=0, speed=1.0, scale=1, palette_phase=None, mode=0, density=6):
     """Render shifting abstract gradient forms into a writable RGB565 frame.
 
     ``phase`` is an animation counter. ``palette_index`` selects
     one of four curated palettes, or 4 to cycle slowly through all palettes.
-    The caller advances ``phase`` according to speed (1..10). ``scale``
+    The caller advances ``phase`` according to speed (0.1..10). ``scale``
     controls the size of the forms (1..5). Mode 1 is a black-background lava
     lamp; mode 0 is the full-screen gradient. Density is the maximum number
-    of active lava lobes, from 1 to 10; lowering it stops new spawning until
+    of active lava lobes, from 1 to 16; lowering it stops new spawning until
     existing lobes exit naturally.
     """
     if len(frame) < _FRAME_BYTES:

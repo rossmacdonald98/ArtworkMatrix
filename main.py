@@ -57,11 +57,11 @@ def load_persisted_config():
             if "IDLE_ART_PALETTE" in d:
                 config.IDLE_ART_PALETTE = max(0, min(4, int(d["IDLE_ART_PALETTE"])))
             if "IDLE_ART_SPEED" in d:
-                config.IDLE_ART_SPEED = max(1, min(10, int(d["IDLE_ART_SPEED"])))
+                config.IDLE_ART_SPEED = max(0.1, min(10.0, float(d["IDLE_ART_SPEED"])))
             if "IDLE_ART_SCALE" in d:
                 config.IDLE_ART_SCALE = max(1, min(5, int(d["IDLE_ART_SCALE"])))
             if "IDLE_ART_DENSITY" in d:
-                config.IDLE_ART_DENSITY = max(1, min(10, int(d["IDLE_ART_DENSITY"])))
+                config.IDLE_ART_DENSITY = max(1, min(16, int(d["IDLE_ART_DENSITY"])))
             print("[Config] Loaded persisted config from /config.json")
             return True
     except Exception as e:
@@ -118,11 +118,11 @@ def apply_config_json(json_str):
         if "IDLE_ART_PALETTE" in d:
             config.IDLE_ART_PALETTE = max(0, min(4, int(d["IDLE_ART_PALETTE"])))
         if "IDLE_ART_SPEED" in d:
-            config.IDLE_ART_SPEED = max(1, min(10, int(d["IDLE_ART_SPEED"])))
+            config.IDLE_ART_SPEED = max(0.1, min(10.0, float(d["IDLE_ART_SPEED"])))
         if "IDLE_ART_SCALE" in d:
             config.IDLE_ART_SCALE = max(1, min(5, int(d["IDLE_ART_SCALE"])))
         if "IDLE_ART_DENSITY" in d:
-            config.IDLE_ART_DENSITY = max(1, min(10, int(d["IDLE_ART_DENSITY"])))
+            config.IDLE_ART_DENSITY = max(1, min(16, int(d["IDLE_ART_DENSITY"])))
         print("[Config] Applied live config from BLE")
         return True
     except Exception as e:
@@ -638,7 +638,11 @@ def main():
                 if time.ticks_diff(now_ms, last_idle_phase_ms) >= 1000:
                     idle_palette_phase = (idle_palette_phase + 1) & 1023
                     last_idle_phase_ms = now_ms
-                idle_phase = (idle_phase + max(1, config.IDLE_ART_SPEED)) & 0xfffff
+                # Previously each speed unit advanced phase by one step.
+                # Retain that scale while allowing tenths for gentler motion.
+                idle_phase += config.IDLE_ART_SPEED * 10
+                if idle_phase >= 0x100000:
+                    idle_phase -= 0x100000
                 _render_start = time.ticks_ms()
                 draw_idle_art(renderer, idle_phase, idle_palette_phase)
                 renderer.save_clean_frame()
