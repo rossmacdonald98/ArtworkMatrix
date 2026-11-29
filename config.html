@@ -161,7 +161,7 @@
             <div><input type="range" id="idleScale" min="1" max="5" step="1" oninput="updateSlider('idleScale', 0)" onchange="markDirty()"><span class="slider-value" id="idleScaleVal">2</span></div>
         </label>
         <label><span class="label-text">Lava Blob Count</span>
-            <div><input type="range" id="idleDensity" min="1" max="16" step="1" oninput="updateSlider('idleDensity', 0)" onchange="markDirty()"><span class="slider-value" id="idleDensityVal">6</span></div>
+            <div><input type="range" id="idleDensity" min="1" max="16" step="1" oninput="updateSlider('idleDensity', 0)" onchange="markDirty()"><span class="slider-value" id="idleDensityVal">16</span></div>
         </label>
         <label><span class="label-text">Show Progress Bar</span>
             <input type="checkbox" id="showProgress" onchange="markDirty()">
@@ -290,7 +290,7 @@
             document.getElementById('idlePalette').value = cfg.IDLE_ART_PALETTE ?? 4;
             document.getElementById('idleSpeed').value = cfg.IDLE_ART_SPEED ?? 2.0;
             document.getElementById('idleScale').value = cfg.IDLE_ART_SCALE ?? 2;
-            document.getElementById('idleDensity').value = cfg.IDLE_ART_DENSITY ?? 6;
+            document.getElementById('idleDensity').value = cfg.IDLE_ART_DENSITY ?? 16;
             document.getElementById('showProgress').checked = cfg.SHOW_PROGRESS ?? true;
             document.getElementById('showClock').checked = cfg.SHOW_CLOCK ?? false;
             document.getElementById('timeZone').value = cfg.TIME_ZONE_OFFSET ?? 0;

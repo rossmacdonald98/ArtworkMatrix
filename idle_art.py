@@ -216,7 +216,8 @@ def _step_lava(scale, density):
 def _advance_lava(phase, scale, density):
     """Advance by phase increments, bounded after pauses or mode changes."""
     global _LAVA_LAST_PHASE
-    tick = int(phase) & 0xfffff
+    phase_fp = int(phase) & 0xfffffffff
+    tick = phase_fp >> 16
     if _LAVA_LAST_PHASE is None:
         steps = 0
     else:
@@ -234,7 +235,7 @@ def _advance_lava(phase, scale, density):
             _LAVA_BLOBS[base + 1] = max(0, (_LAVA_Y[i] + 32 * 64) // 16)
             radius = min(26, int(math.sqrt(_LAVA_MASS[i]))) * 4
             # Slowly changing aspect ratios make individual lobes organic.
-            wobble = _motion_wave(tick, 7, _LAVA_SHAPE[i]) - 128
+            wobble = _motion_wave(phase_fp, 7, _LAVA_SHAPE[i]) - 128
             _LAVA_BLOBS[base + 2] = max(8, radius + wobble * radius // 640)
             _LAVA_BLOBS[base + 3] = max(8, radius - wobble * radius // 640)
             _LAVA_BLOBS[base + 4] = _LAVA_RED[i] // _LAVA_COLOR_UNIT
@@ -242,12 +243,12 @@ def _advance_lava(phase, scale, density):
             _LAVA_BLOBS[base + 6] = _LAVA_BLUE[i] // _LAVA_COLOR_UNIT
 
 def _motion_wave(tick, shift, seed):
-    """Sample a seeded periodic oscillator with sub-step interpolation."""
-    index = ((tick >> shift) + seed) & 255
-    fraction = tick & ((1 << shift) - 1)
+    """Sample a seeded periodic oscillator from a 16-bit fixed-point phase."""
+    index = ((tick >> (shift + 16)) + seed) & 255
+    fraction = tick & ((1 << (shift + 16)) - 1)
     a = _WAVE[index]
     b = _WAVE[(index + 1) & 255]
-    return a + ((b - a) * fraction // (1 << shift))
+    return a + ((b - a) * fraction // (1 << (shift + 16)))
 
 @micropython.viper
 def _render_pixels(frame, wave, ramps, params: int):
@@ -381,17 +382,17 @@ def render_gradient(frame, phase, palette_index=0, speed=1.0, scale=1, palette_p
     shape_scale = max(1, min(5, int(scale)))
     # Different powers-of-two periods make every oscillator continuous at
     # the shared 2**20 phase wrap, with seeded offsets for varied motion.
-    tick = int(phase) & 0xfffff
-    phase_x = _motion_wave(tick, 5, _SEEDS[0])
-    phase_y = _motion_wave(tick, 6, _SEEDS[1])
-    phase_diag = _motion_wave(tick, 7, _SEEDS[2])
+    phase_fp = int(phase) & 0xfffffffff
+    phase_x = _motion_wave(phase_fp, 5, _SEEDS[0])
+    phase_y = _motion_wave(phase_fp, 6, _SEEDS[1])
+    phase_diag = _motion_wave(phase_fp, 7, _SEEDS[2])
     # Viper native emitters accept at most four arguments. Pack the integer
     # parameters and combine the RGB lookup tables in one reusable buffer.
     _PIXEL_RAMPS[0:256] = _ACTIVE_RAMPS[0]
     _PIXEL_RAMPS[256:512] = _ACTIVE_RAMPS[1]
     _PIXEL_RAMPS[512:768] = _ACTIVE_RAMPS[2]
     if mode == 1:
-        _advance_lava(tick, shape_scale, max(1, min(_LAVA_COUNT, int(density))))
+        _advance_lava(phase_fp, shape_scale, max(1, min(_LAVA_COUNT, int(density))))
         _render_lava(frame, _PIXEL_RAMPS, _LAVA_BLOBS, shape_scale)
     else:
         params = phase_x | (phase_y << 8) | (phase_diag << 16) | (shape_scale << 24)

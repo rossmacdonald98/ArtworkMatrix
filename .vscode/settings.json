@@ -8,6 +8,7 @@
     "micropico.openOnStart": true,
     "micropico.pyIgnore": [
         ".venv",
+        "tests",
         "convert_splash.py",
         "spotify_logo.jpg"
     ],

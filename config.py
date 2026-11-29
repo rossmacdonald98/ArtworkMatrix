@@ -23,7 +23,7 @@ IDLE_ART_MODE = 0         # 0 = abstract gradient, 1 = lava lamp
 IDLE_ART_PALETTE = 4      # 0-3 curated palettes, 4 slowly cycles through all palettes
 IDLE_ART_SPEED = 2.0      # 0.1 (very slow) to 10 (faster movement)
 IDLE_ART_SCALE = 2        # 1 (large flowing forms) to 5 (smaller forms)
-IDLE_ART_DENSITY = 6      # Maximum simultaneously active lava blobs, 1 to 16
+IDLE_ART_DENSITY = 16     # Maximum simultaneously active lava blobs, 1 to 16
 
 # Display Configuration (64x64 HUB75)
 MATRIX_WIDTH = 64

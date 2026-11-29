@@ -105,7 +105,7 @@ ArtworkMatrix/
 │  └──────────┘  └──────────────┘  └───────────────────┘  │
 │                                                         │
 │  ┌──────────────────────────────────────────────────┐   │
-│  │  Spotify Poll (every 4s):                        │   │
+│  │  Spotify Poll (configurable, default 10s):       │   │
 │  │  1. Refresh token (every 50 min)                 │   │
 │  │  2. GET /v1/me/player/currently-playing          │   │
 │  │  3. Download album art (if changed)              │   │
@@ -380,7 +380,7 @@ uses the Web Bluetooth API (Chrome/Edge) to connect and read/write configuration
 | `IDLE_ART_PALETTE` | int | 4 | 0=indigo/peach, 1=ocean/aqua, 2=plum/amber, 3=forest/gold, 4=slow cycle |
 | `IDLE_ART_SPEED` | float | 2.0 | Idle art movement speed, 0.1 (very slow)–10 (fast), in 0.1 increments; rendering capped at 10 FPS |
 | `IDLE_ART_SCALE` | int | 2 | Abstract form size, 1 (large)–5 (small) |
-| `IDLE_ART_DENSITY` | int | 6 | Maximum active lava blobs, 1–16; lowering waits for existing blobs to exit |
+| `IDLE_ART_DENSITY` | int | 16 | Maximum active lava blobs, 1–16; lowering waits for existing blobs to exit |
 | `MATRIX_WIDTH` | int | 64 | Matrix width in pixels |
 | `MATRIX_HEIGHT` | int | 64 | Matrix height in pixels |
 | `BRIGHTNESS` | float | 0.5 | LED brightness 0.0–1.0 |

@@ -638,11 +638,10 @@ def main():
                 if time.ticks_diff(now_ms, last_idle_phase_ms) >= 1000:
                     idle_palette_phase = (idle_palette_phase + 1) & 1023
                     last_idle_phase_ms = now_ms
-                # Previously each speed unit advanced phase by one step.
-                # Retain that scale while allowing tenths for gentler motion.
-                idle_phase += config.IDLE_ART_SPEED * 10
-                if idle_phase >= 0x100000:
-                    idle_phase -= 0x100000
+                # Fractional phase uses Q16 units: speed 1 advances one legacy
+                # phase tick per frame; speed 0.1 advances one tick per 10 frames.
+                idle_phase += int(config.IDLE_ART_SPEED * 65536)
+                idle_phase &= 0xfffffffff
                 _render_start = time.ticks_ms()
                 draw_idle_art(renderer, idle_phase, idle_palette_phase)
                 renderer.save_clean_frame()
