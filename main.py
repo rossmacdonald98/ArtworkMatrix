@@ -18,7 +18,7 @@ def draw_idle_art(renderer, phase, palette_phase):
     render_gradient(
         memoryview(renderer.graphics), phase,
         config.IDLE_ART_PALETTE, config.IDLE_ART_SPEED, config.IDLE_ART_SCALE,
-        palette_phase, config.IDLE_ART_MODE
+        palette_phase, config.IDLE_ART_MODE, config.IDLE_ART_DENSITY
     )
 
 def draw_splash(renderer):
@@ -38,6 +38,8 @@ def load_persisted_config():
                 config.TRANSITION_SPEED = int(d["TRANSITION_SPEED"])
             if "IDLE_TIMEOUT_MINUTES" in d:
                 config.IDLE_TIMEOUT_MINUTES = int(d["IDLE_TIMEOUT_MINUTES"])
+            if "SPOTIFY_POLL_INTERVAL" in d:
+                config.SPOTIFY_POLL_INTERVAL = max(4, min(300, int(d["SPOTIFY_POLL_INTERVAL"])))
             if "SHOW_PROGRESS" in d:
                 config.SHOW_PROGRESS = bool(d["SHOW_PROGRESS"])
             if "SHOW_CLOCK" in d:
@@ -58,6 +60,8 @@ def load_persisted_config():
                 config.IDLE_ART_SPEED = max(1, min(10, int(d["IDLE_ART_SPEED"])))
             if "IDLE_ART_SCALE" in d:
                 config.IDLE_ART_SCALE = max(1, min(5, int(d["IDLE_ART_SCALE"])))
+            if "IDLE_ART_DENSITY" in d:
+                config.IDLE_ART_DENSITY = max(1, min(6, int(d["IDLE_ART_DENSITY"])))
             print("[Config] Loaded persisted config from /config.json")
             return True
     except Exception as e:
@@ -72,6 +76,7 @@ def build_config_json():
         "BRIGHTNESS": config.BRIGHTNESS,
         "TRANSITION_SPEED": config.TRANSITION_SPEED,
         "IDLE_TIMEOUT_MINUTES": config.IDLE_TIMEOUT_MINUTES,
+        "SPOTIFY_POLL_INTERVAL": config.SPOTIFY_POLL_INTERVAL,
         "SHOW_PROGRESS": config.SHOW_PROGRESS,
         "SHOW_CLOCK": config.SHOW_CLOCK,
         "TIME_ZONE_OFFSET": config.TIME_ZONE_OFFSET,
@@ -81,6 +86,7 @@ def build_config_json():
         "IDLE_ART_PALETTE": config.IDLE_ART_PALETTE,
         "IDLE_ART_SPEED": config.IDLE_ART_SPEED,
         "IDLE_ART_SCALE": config.IDLE_ART_SCALE,
+        "IDLE_ART_DENSITY": config.IDLE_ART_DENSITY,
     })
 
 def apply_config_json(json_str):
@@ -93,6 +99,8 @@ def apply_config_json(json_str):
             config.TRANSITION_SPEED = int(d["TRANSITION_SPEED"])
         if "IDLE_TIMEOUT_MINUTES" in d:
             config.IDLE_TIMEOUT_MINUTES = int(d["IDLE_TIMEOUT_MINUTES"])
+        if "SPOTIFY_POLL_INTERVAL" in d:
+            config.SPOTIFY_POLL_INTERVAL = max(4, min(300, int(d["SPOTIFY_POLL_INTERVAL"])))
         if "SHOW_PROGRESS" in d:
             config.SHOW_PROGRESS = bool(d["SHOW_PROGRESS"])
         if "SHOW_CLOCK" in d:
@@ -113,6 +121,8 @@ def apply_config_json(json_str):
             config.IDLE_ART_SPEED = max(1, min(10, int(d["IDLE_ART_SPEED"])))
         if "IDLE_ART_SCALE" in d:
             config.IDLE_ART_SCALE = max(1, min(5, int(d["IDLE_ART_SCALE"])))
+        if "IDLE_ART_DENSITY" in d:
+            config.IDLE_ART_DENSITY = max(1, min(6, int(d["IDLE_ART_DENSITY"])))
         print("[Config] Applied live config from BLE")
         return True
     except Exception as e:
@@ -185,6 +195,7 @@ def main():
                 "BRIGHTNESS": config.BRIGHTNESS,
                 "TRANSITION_SPEED": config.TRANSITION_SPEED,
                 "IDLE_TIMEOUT_MINUTES": config.IDLE_TIMEOUT_MINUTES,
+                "SPOTIFY_POLL_INTERVAL": config.SPOTIFY_POLL_INTERVAL,
                 "SHOW_PROGRESS": config.SHOW_PROGRESS,
                 "SHOW_CLOCK": config.SHOW_CLOCK,
                 "TIME_ZONE_OFFSET": config.TIME_ZONE_OFFSET,
@@ -194,6 +205,7 @@ def main():
                 "IDLE_ART_PALETTE": config.IDLE_ART_PALETTE,
                 "IDLE_ART_SPEED": config.IDLE_ART_SPEED,
                 "IDLE_ART_SCALE": config.IDLE_ART_SCALE,
+                "IDLE_ART_DENSITY": config.IDLE_ART_DENSITY,
             }
             # Atomic write: write to a temp file first, then rename over the
             # original. A power cut mid-write can't corrupt the existing config.
@@ -403,6 +415,9 @@ def main():
     _last_gc_ms = 0
     _last_heartbeat_ms = 0
     _loop_count = 0
+    _last_idle_render_ms = 0
+    _last_poll_duration_ms = 0
+    _last_gc_duration_ms = 0
     # Wi-Fi drop detection: when connection is lost, wait 30s before forcing
     # a reconnect cycle (avoids flapping on brief AP hiccups).
     _wifi_down_since_ms = None
@@ -422,13 +437,19 @@ def main():
             if time.ticks_diff(now_ms, _last_heartbeat_ms) >= 10000:
                 free = gc.mem_free()
                 print(f"[HEARTBEAT] loop=#{_loop_count} free_mem={free}B token={'yes' if access_token else 'no'} art_url={'set' if current_art_url else 'none'} playing={is_playing}")
+                if idle_art_showing:
+                    print(f"[IDLE TIMING] render={_last_idle_render_ms}ms spotify={_last_poll_duration_ms}ms gc={_last_gc_duration_ms}ms")
                 # Push state to BLE so the config page can show it
                 set_ble_status("running", playing=is_playing, has_token=access_token is not None, free_mem=free)
                 _last_heartbeat_ms = now_ms
             
-            # Periodic GC every 5 seconds (not every iteration — saves CPU)
-            if time.ticks_diff(now_ms, _last_gc_ms) >= 5000:
+            # Limit forced collections during idle animation; GC may still run
+            # automatically when needed, and network requests still block.
+            gc_interval = 30000 if idle_art_showing else 5000
+            if time.ticks_diff(now_ms, _last_gc_ms) >= gc_interval:
+                _gc_start = time.ticks_ms()
                 gc.collect()
+                _last_gc_duration_ms = time.ticks_diff(time.ticks_ms(), _gc_start)
                 _last_gc_ms = now_ms
 
             # Process any deferred BLE work
@@ -500,8 +521,11 @@ def main():
                 else:
                     # Check track info (feed WDT via callback — fetch can take seconds)
                     _t0 = time.ticks_ms()
-                    info = spotify_client.get_current_track_info(access_token, callback=wdt.feed)
+                    info = spotify_client.get_current_track_info(
+                        access_token, callback=wdt.feed, collect_after=not idle_art_showing
+                    )
                     _t1 = time.ticks_ms()
+                    _last_poll_duration_ms = time.ticks_diff(_t1, _t0)
                     print(f"[POLL] Track info fetch took {time.ticks_diff(_t1, _t0)}ms")
                     if info:
                         new_url = info["url"]
@@ -615,8 +639,10 @@ def main():
                     idle_palette_phase = (idle_palette_phase + 1) & 1023
                     last_idle_phase_ms = now_ms
                 idle_phase = (idle_phase + max(1, config.IDLE_ART_SPEED)) & 0xfffff
+                _render_start = time.ticks_ms()
                 draw_idle_art(renderer, idle_phase, idle_palette_phase)
                 renderer.save_clean_frame()
+                _last_idle_render_ms = time.ticks_diff(time.ticks_ms(), _render_start)
                 last_idle_frame_ms = now_ms
                 idle_frame_updated = True
 

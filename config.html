@@ -132,6 +132,10 @@
         <label><span class="label-text">Transition Speed</span>
             <input type="number" id="transitionSpeed" min="1" max="8" onchange="markDirty()">
         </label>
+        <label><span class="label-text">Spotify Update Interval (sec)</span>
+            <input type="number" id="spotifyPollInterval" min="4" max="300" step="1" onchange="markDirty()">
+        </label>
+        <div class="note">Longer intervals reduce Spotify fetch interruptions but delay track and playback updates (4–300 seconds).</div>
         <label><span class="label-text">Idle Timeout (min)</span>
             <input type="number" id="idleTimeout" min="0" max="120" onchange="markDirty()">
         </label>
@@ -155,6 +159,9 @@
         </label>
         <label><span class="label-text">Abstract Shape Size</span>
             <div><input type="range" id="idleScale" min="1" max="5" step="1" oninput="updateSlider('idleScale', 0)" onchange="markDirty()"><span class="slider-value" id="idleScaleVal">2</span></div>
+        </label>
+        <label><span class="label-text">Lava Blob Count</span>
+            <div><input type="range" id="idleDensity" min="1" max="6" step="1" oninput="updateSlider('idleDensity', 0)" onchange="markDirty()"><span class="slider-value" id="idleDensityVal">6</span></div>
         </label>
         <label><span class="label-text">Show Progress Bar</span>
             <input type="checkbox" id="showProgress" onchange="markDirty()">
@@ -277,11 +284,13 @@
 
             document.getElementById('brightness').value = cfg.BRIGHTNESS ?? 0.5;
             document.getElementById('transitionSpeed').value = cfg.TRANSITION_SPEED ?? 1;
+            document.getElementById('spotifyPollInterval').value = cfg.SPOTIFY_POLL_INTERVAL ?? 4;
             document.getElementById('idleTimeout').value = cfg.IDLE_TIMEOUT_MINUTES ?? 15;
             document.getElementById('idleMode').value = cfg.IDLE_ART_MODE ?? 0;
             document.getElementById('idlePalette').value = cfg.IDLE_ART_PALETTE ?? 4;
             document.getElementById('idleSpeed').value = cfg.IDLE_ART_SPEED ?? 1;
             document.getElementById('idleScale').value = cfg.IDLE_ART_SCALE ?? 2;
+            document.getElementById('idleDensity').value = cfg.IDLE_ART_DENSITY ?? 6;
             document.getElementById('showProgress').checked = cfg.SHOW_PROGRESS ?? true;
             document.getElementById('showClock').checked = cfg.SHOW_CLOCK ?? false;
             document.getElementById('timeZone').value = cfg.TIME_ZONE_OFFSET ?? 0;
@@ -293,9 +302,15 @@
             updateSlider('contrast');
             updateSlider('idleSpeed', 0);
             updateSlider('idleScale', 0);
+            updateSlider('idleDensity', 0);
         }
 
         function collectConfig() {
+            const pollInput = document.getElementById('spotifyPollInterval');
+            const pollInterval = Number(pollInput.value);
+            if (!pollInput.value.trim() || !Number.isInteger(pollInterval) || pollInterval < 4 || pollInterval > 300) {
+                throw new Error('Spotify update interval must be a whole number from 4 to 300 seconds.');
+            }
             const wifiItems = document.querySelectorAll('#wifiList .wifi-item');
             const networks = [];
             wifiItems.forEach(item => {
@@ -307,11 +322,13 @@
                 WIFI_NETWORKS: networks,
                 BRIGHTNESS: parseFloat(document.getElementById('brightness').value),
                 TRANSITION_SPEED: parseInt(document.getElementById('transitionSpeed').value),
+                SPOTIFY_POLL_INTERVAL: pollInterval,
                 IDLE_TIMEOUT_MINUTES: parseInt(document.getElementById('idleTimeout').value),
                 IDLE_ART_MODE: parseInt(document.getElementById('idleMode').value),
                 IDLE_ART_PALETTE: parseInt(document.getElementById('idlePalette').value),
                 IDLE_ART_SPEED: parseInt(document.getElementById('idleSpeed').value),
                 IDLE_ART_SCALE: parseInt(document.getElementById('idleScale').value),
+                IDLE_ART_DENSITY: parseInt(document.getElementById('idleDensity').value),
                 SHOW_PROGRESS: document.getElementById('showProgress').checked,
                 SHOW_CLOCK: document.getElementById('showClock').checked,
                 TIME_ZONE_OFFSET: parseInt(document.getElementById('timeZone').value),

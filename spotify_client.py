@@ -326,7 +326,7 @@ def get_access_token(callback=None):
                 pass
         gc.collect()
 
-def get_current_track_info(access_token, callback=None):
+def get_current_track_info(access_token, callback=None, collect_after=True):
     # Query Spotify 'currently-playing' endpoint
     # NOTE: hostname in URL (not cached IP) so TLS sends correct SNI —
     # IP-based URLs cause HTTP 421 on Spotify's CDN.
@@ -459,7 +459,8 @@ def get_current_track_info(access_token, callback=None):
                 resp.close()
             except Exception:
                 pass
-        gc.collect()
+        if collect_after:
+            gc.collect()
 
 def download_album_art(url, on_progress=None):
     if not url:

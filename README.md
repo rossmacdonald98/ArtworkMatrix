@@ -374,12 +374,13 @@ uses the Web Bluetooth API (Chrome/Edge) to connect and read/write configuration
 | `CLIENT_ID` | str | — | Spotify app client ID |
 | `CLIENT_SECRET` | str | — | Spotify app client secret |
 | `REFRESH_TOKEN` | str | — | Spotify OAuth refresh token |
-| `SPOTIFY_POLL_INTERVAL` | int | 4 | Seconds between Spotify API polls |
+| `SPOTIFY_POLL_INTERVAL` | int | 4 | Seconds between Spotify API polls (4–300, configurable via BLE) |
 | `IDLE_TIMEOUT_MINUTES` | int | 15 | Minutes of no playback before idle artwork (0 = disabled) |
 | `IDLE_ART_MODE` | int | 0 | Idle artwork: 0 = abstract gradient, 1 = lava lamp |
 | `IDLE_ART_PALETTE` | int | 4 | 0=indigo/peach, 1=ocean/aqua, 2=plum/amber, 3=forest/gold, 4=slow cycle |
 | `IDLE_ART_SPEED` | int | 2 | Idle art movement speed, 1 (gentle)–10 (fast); rendering capped at 10 FPS |
 | `IDLE_ART_SCALE` | int | 2 | Abstract form size, 1 (large)–5 (small) |
+| `IDLE_ART_DENSITY` | int | 6 | Maximum active lava blobs, 1–6; lowering waits for existing blobs to exit |
 | `MATRIX_WIDTH` | int | 64 | Matrix width in pixels |
 | `MATRIX_HEIGHT` | int | 64 | Matrix height in pixels |
 | `BRIGHTNESS` | float | 0.5 | LED brightness 0.0–1.0 |
@@ -398,9 +399,13 @@ uses the Web Bluetooth API (Chrome/Edge) to connect and read/write configuration
 
 ### /config.json (runtime, created by BLE saves)
 Contains a subset of the above: `WIFI_NETWORKS`, `BRIGHTNESS`,
-`TRANSITION_SPEED`, `IDLE_TIMEOUT_MINUTES`, `SHOW_PROGRESS`, `SHOW_CLOCK`,
+`TRANSITION_SPEED`, `SPOTIFY_POLL_INTERVAL`, `IDLE_TIMEOUT_MINUTES`, `SHOW_PROGRESS`, `SHOW_CLOCK`,
 `TIME_ZONE_OFFSET`, `GAMMA`, `CONTRAST`, `IDLE_ART_MODE`, `IDLE_ART_PALETTE`, `IDLE_ART_SPEED`,
-`IDLE_ART_SCALE`. Loaded at boot, overrides `config.py` defaults.
+`IDLE_ART_SCALE`, `IDLE_ART_DENSITY`. Loaded at boot, overrides `config.py` defaults.
+
+Longer Spotify update intervals mean fewer blocking fetches and potential
+animation interruptions, but playback changes and new artwork take longer to
+appear. The progress bar continues to advance locally between polls.
 
 ---
 
